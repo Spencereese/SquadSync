@@ -325,6 +325,14 @@ extension RemoteMessage {
         let reply = (record["reply_to_id"] as? String).flatMap(UUID.init(uuidString:))
         let kind = (record["kind"] as? String).flatMap(MessageKind.init(rawValue:)) ?? .text
         let bumpOf = (record["bump_of_id"] as? String).flatMap(UUID.init(uuidString:))
-        self.init(id: id, squadId: squadId, senderId: senderId, body: body, sentAt: sentAt, replyToId: reply, kind: kind, bumpOfId: kind == .bump ? bumpOf : nil)
+        // 0035 `attachments` arrives as a JSON array; anything else reads as none.
+        var photos: [ChatAttachment] = []
+        if let raw = record["attachments"], JSONSerialization.isValidJSONObject(raw),
+           let data = try? JSONSerialization.data(withJSONObject: raw),
+           let decoded = try? JSONDecoder().decode([ChatAttachment].self, from: data) {
+            photos = decoded
+        }
+        let readKind: MessageKind = kind == .photo && photos.isEmpty ? .text : kind
+        self.init(id: id, squadId: squadId, senderId: senderId, body: body, sentAt: sentAt, replyToId: reply, kind: readKind, bumpOfId: readKind == .bump ? bumpOf : nil, attachments: readKind == .photo ? photos : [])
     }
 }

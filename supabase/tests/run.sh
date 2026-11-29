@@ -97,4 +97,12 @@ psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261129_0032_message_bump.sql"
 psql -v ON_ERROR_STOP=1 -f "$root/tests/sq8_message_bump.sql"
 bash "$root/tests/sq8_bump_race.sh"
 
+# 0034 (photo bucket) and 0035 (photo messages), on a stand-in storage schema.
+psql -v ON_ERROR_STOP=1 -f "$root/tests/00_storage_stub.sql"
+psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261129_0034_chat_media_bucket.sql"
+psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261129_0034_chat_media_bucket.sql"
+psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261129_0035_message_photos.sql"
+psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261129_0035_message_photos.sql"
+psql -v ON_ERROR_STOP=1 -f "$root/tests/sq8_message_photos.sql"
+
 echo "sq8 sql tests passed"

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import PhotosUI
 import UserNotifications
 import os
 
@@ -71,6 +72,25 @@ final class LiveSessionModel {
     var chatCaps = ChatCapabilities.unknown
     /// The message the composer is replying to.
     var replyingTo: UUID?
+    // Photos (ChatPhotos.swift, 0034 + 0035).
+    /// Picked photos, already downscaled and re-encoded, waiting in the tray over the composer.
+    var photoDrafts: [ChatPhotoEncoded] = []
+    /// Picked photos are being read and re-encoded.
+    var photoPreparing = false
+    /// Uploads by message id, while a photo message is going up or after it failed.
+    var photoUploads: [UUID: ChatPhotoUpload] = [:]
+    /// Load state of each photo in the thread, by object path (the bubble's accessibility value).
+    var photoLoads: [String: ChatPhotoLoad] = [:]
+    /// The full-screen viewer, when open.
+    var photoViewer: ChatPhotoViewerTarget?
+    /// Photo bytes by object path. Memory only on the mock backend, so a UI test
+    /// never sees a cached photo from an earlier run.
+    let mediaCache: ChatMediaCache
+    /// Mock photo bucket. Internal so model tests can change it.
+    let mockMedia: MockChatMediaService?
+    @ObservationIgnored private var liveMedia: (token: String, service: SupabaseChatMediaService)?
+    /// Turns picked image data into an upload-ready JPEG. Tests swap it out.
+    @ObservationIgnored var photoEncoder: @Sendable (Data) -> ChatPhotoEncoded? = { ChatPhotoEncoder.encode($0) }
     /// The original a bump card just jumped to. Its bubble is outlined (and its
     /// accessibility value says Highlighted) for a few seconds, then it clears.
     var highlightedMessage: UUID?
@@ -316,13 +336,28 @@ final class LiveSessionModel {
             let signedOut = scenario.startsSignedOut
             if !signedOut { try? store.save(session) }
             let squads = MockSquadService()
+            let arguments = ProcessInfo.processInfo.arguments
             let chat = MockChatService(
                 replies: scenario != .chatNoReplies,
                 historyDown: scenario == .chatHistoryFailed,
                 historyDelay: scenario == .chatHistorySlow ? 3 : 0,
                 // UI tests: `-mock-no-bumps` is a server without 0032, so Bump stays hidden.
-                bumps: !ProcessInfo.processInfo.arguments.contains("-mock-no-bumps")
+                bumps: !arguments.contains("-mock-no-bumps"),
+                // UI tests: `-mock-no-photos` is a server without 0035, so Add photos stays hidden.
+                photos: !arguments.contains("-mock-no-photos")
             )
+            // UI tests: `-mock-no-photo-bucket` (no 0034), `-mock-photo-upload-delay <s>`
+            // (each upload takes that long), `-mock-photo-fail-uploads <n>` (the next n
+            // uploads drop), `-mock-photo-downloads-down` (photos in the thread don't load).
+            let media = MockChatMediaService(
+                bucketMissing: arguments.contains("-mock-no-photo-bucket"),
+                uploadDelay: Double(LaunchOptions.flag("-mock-photo-upload-delay", in: arguments) ?? "") ?? 0,
+                failingUploads: Int(LaunchOptions.flag("-mock-photo-fail-uploads", in: arguments) ?? "") ?? 0,
+                downloadsDown: arguments.contains("-mock-photo-downloads-down")
+            )
+            chat.media = media
+            self.mockMedia = media
+            self.mediaCache = ChatMediaCache(directory: nil)
             // UI tests: a slow older page, so "before" and "after" a page lands can
             // both be read with nothing else moving the list.
             if let delay = Self.debugOlderDelay() { chat.olderDelay = delay }
@@ -410,6 +445,16 @@ final class LiveSessionModel {
                     )
                     for message in thread.messages { chat.seed(message) }
                     if seedsBump { chat.seed(ChatPolishSeed.bump(squadId: seeded.id, now: Date())) }
+                    // UI tests: `-mock-photo-seed` adds Alex's captioned screenshot and
+                    // Jordan's three photos as the two newest messages.
+                    if arguments.contains("-mock-photo-seed") {
+                        for message in ChatPolishSeed.photos(squadId: seeded.id, now: Date()) {
+                            chat.seed(message)
+                            for (index, attachment) in message.attachments.enumerated() {
+                                media.seed(ChatPhotoSamples.jpeg(width: attachment.width, height: attachment.height, hue: Double(index) * 0.27 + 0.1), at: attachment.path)
+                            }
+                        }
+                    }
                     for read in thread.reads { chat.seedRead(userId: read.userId, at: read.lastReadAt) }
                     for mark in thread.reactions { chat.seedReaction(mark) }
                 }
@@ -513,6 +558,8 @@ final class LiveSessionModel {
             self.mockPlay = nil
             self.mockGameOn = nil
             self.mockAvatars = nil
+            self.mockMedia = nil
+            self.mediaCache = .shared
             self.mockAuth = nil
             self.mockGames = nil
             self.marks = OnboardingMarks()
@@ -1865,7 +1912,7 @@ final class LiveSessionModel {
         }
         let id = UUID()
         let now = Date()
-        let body = ChatBump.body(original: original.body)
+        let body = ChatBump.body(original: original)
         let message = RemoteMessage(id: id, squadId: squad.id, senderId: session.userId, body: body, sentAt: now, kind: .bump, bumpOfId: originalId)
         log.beginSend(id: id, senderId: session.userId, body: body, now: now, kind: .bump, bumpOfId: originalId)
         outbox.add(OutboxItem(message))
@@ -1884,6 +1931,187 @@ final class LiveSessionModel {
         await openMessage(originalId, highlight: true)
     }
 
+    // MARK: Photos
+
+    /// Picked images: each is downscaled to 2048 px on the long edge and
+    /// re-encoded as a JPEG with no metadata (no EXIF, no location) off the main
+    /// thread, then waits in the tray. At most four in the tray.
+    func addPickedPhotos(_ images: [Data]) async {
+        guard chatCaps.photos else {
+            showToast(ChatPhotoCopy.unavailable)
+            return
+        }
+        let room = ChatPhotoPath.maxPhotos - photoDrafts.count
+        guard room > 0 else {
+            showToast(ChatPhotoCopy.tooMany)
+            return
+        }
+        if images.count > room { showToast(ChatPhotoCopy.tooMany) }
+        photoPreparing = true
+        defer { photoPreparing = false }
+        let encoder = photoEncoder
+        var unreadable = false
+        for data in images.prefix(room) {
+            let encoded = await Task.detached(priority: .userInitiated) { encoder(data) }.value
+            if let encoded, encoded.jpeg.count <= ChatPhotoPath.maxBytes {
+                photoDrafts.append(encoded)
+            } else {
+                unreadable = true
+            }
+        }
+        if unreadable { showToast(ChatPhotoCopy.unreadable) }
+    }
+
+    func removePhotoDraft(_ id: UUID) {
+        photoDrafts.removeAll { $0.id == id }
+    }
+
+    /// Send with photos in the tray: one message with all of them and the
+    /// composer text as the caption. The bubble shows straight away from the
+    /// local JPEGs (Sending…, with upload progress); the photos go up first, then
+    /// the message row. A failure leaves it as Not delivered with Retry, which
+    /// keeps the same message id and object paths, so there's never a second one.
+    func sendPhotos() async {
+        guard !photoDrafts.isEmpty, let squad else { return }
+        guard chatCaps.photos else {
+            photoDrafts = []
+            showToast(ChatPhotoCopy.unavailable)
+            return
+        }
+        let session: AuthSession
+        do {
+            session = try requiredSession()
+        } catch {
+            status = (error as? SessionStoreError)?.message ?? "Session restore failed. \(error)"
+            return
+        }
+        let id = UUID()
+        let now = Date()
+        let photos = Array(photoDrafts.prefix(ChatPhotoPath.maxPhotos))
+        let attachments = ChatPhotoPath.attachments(squadId: squad.id, messageId: id, photos: photos)
+        let body = ChatPhotoCopy.body(caption: draft)
+        let reply = chatCaps.replies ? replyingTo : nil
+        for (attachment, photo) in zip(attachments, photos) {
+            mediaCache.store(photo.jpeg, for: attachment.path)
+        }
+        // On disk before the network, so Retry after a kill still has the photos.
+        outbox.saveMedia(photos.map(\.jpeg), messageId: id)
+        let message = RemoteMessage(id: id, squadId: squad.id, senderId: session.userId, body: body, sentAt: now, replyToId: reply, kind: .photo, attachments: attachments)
+        log.beginSend(id: id, senderId: session.userId, body: body, now: now, replyToId: reply, kind: .photo, attachments: attachments)
+        outbox.add(OutboxItem(message))
+        photoUploads[id] = ChatPhotoUpload(phase: .uploading, total: attachments.count)
+        followSend = id
+        draft = ""
+        photoDrafts = []
+        replyingTo = nil
+        unreadMarker.clear()
+        await deliverPhotos(message, session: session)
+    }
+
+    /// Uploads whatever isn't stored yet, in order, then writes the message row.
+    private func deliverPhotos(_ message: RemoteMessage, session: AuthSession) async {
+        let media = mediaService(session)
+        var upload = photoUploads[message.id] ?? ChatPhotoUpload(phase: .uploading, total: message.attachments.count)
+        upload.phase = .uploading
+        photoUploads[message.id] = upload
+        for index in upload.pending where index < message.attachments.count {
+            let attachment = message.attachments[index]
+            guard let jpeg = mediaCache.data(for: attachment.path) ?? outbox.loadMedia(messageId: message.id, index: index) else {
+                photoUploads[message.id]?.phase = .failed
+                log.markFailed(id: message.id)
+                showToast(ChatPhotoCopy.missingLocal)
+                return
+            }
+            do {
+                try await media.upload(path: attachment.path, jpeg: jpeg)
+            } catch {
+                if ChatPhotoRefusal.from(error) == .unavailable {
+                    photosUnavailable(message)
+                    return
+                }
+                photoUploads[message.id]?.phase = .failed
+                log.markFailed(id: message.id)
+                if !RequestNoise.isCancellation(error) {
+                    report(error)
+                    sendFailureStatus = status
+                }
+                return
+            }
+            photoUploads[message.id]?.markStored(index)
+        }
+        photoUploads[message.id]?.phase = .finishing
+        await deliver(message, session: session)
+    }
+
+    /// The server has no photos (no column, or no bucket): the bubble comes back
+    /// out, the caption goes back in the composer, and Add photos hides.
+    private func photosUnavailable(_ message: RemoteMessage) {
+        log.remove(id: message.id)
+        outbox.remove(id: message.id, squadId: message.squadId, userId: message.senderId)
+        photoUploads[message.id] = nil
+        chatCaps.photos = false
+        photoDrafts = []
+        if followSend == message.id { followSend = nil }
+        if draft.isEmpty, let caption = ChatPhotoCopy.caption(body: message.body) { draft = caption }
+        showToast(ChatPhotoCopy.notSentUnavailable)
+    }
+
+    /// A photo's bytes: memory or disk cache, the outbox (your own unsent
+    /// photo), or the bucket through a signed URL.
+    func photoData(_ path: String) async throws -> Data {
+        if let hit = mediaCache.data(for: path) { return hit }
+        let parts = path.split(separator: "/")
+        if parts.count == 3, let messageId = UUID(uuidString: String(parts[1])),
+           let index = Int(parts[2].dropLast(4)),
+           let local = outbox.loadMedia(messageId: messageId, index: index) {
+            mediaCache.store(local, for: path)
+            return local
+        }
+        let session = try requiredSession()
+        let data = try await mediaService(session).download(path: path)
+        mediaCache.store(data, for: path)
+        return data
+    }
+
+    func photoLoad(_ path: String, _ state: ChatPhotoLoad) {
+        if photoLoads[path] != state { photoLoads[path] = state }
+    }
+
+    /// Tap on a photo in the thread: the full-screen viewer at that photo.
+    func openPhoto(_ messageId: UUID, index: Int) {
+        guard let entry = log.entries.first(where: { $0.id == messageId }), entry.kind == .photo, !entry.attachments.isEmpty else { return }
+        photoViewer = ChatPhotoViewerTarget(
+            messageId: messageId,
+            paths: entry.attachments.map(\.path),
+            index: min(max(0, index), entry.attachments.count - 1)
+        )
+    }
+
+    func closePhotoViewer() {
+        photoViewer = nil
+    }
+
+    #if DEBUG
+    /// DEBUG `-mock-photo-picks <n>`: the attach button skips the system picker
+    /// (which XCUITest can't drive reliably) and picks n generated photos, a
+    /// landscape camera-sized one, a tall screenshot, and so on, through the same
+    /// downscale and re-encode as real picks.
+    var debugPhotoPicks: Int? {
+        guard backendMode == .mock, let text = LaunchOptions.flag("-mock-photo-picks", in: ProcessInfo.processInfo.arguments) else { return nil }
+        return Int(text)
+    }
+
+    func addDebugPhotos() async {
+        let count = debugPhotoPicks ?? 1
+        let sizes = [(4032, 3024), (1179, 2556), (3000, 3000), (2048, 1536), (800, 600)]
+        let images = (0..<count).map { index in
+            let size = sizes[index % sizes.count]
+            return ChatPhotoSamples.jpeg(width: size.0, height: size.1, hue: Double(index) * 0.21)
+        }
+        await addPickedPhotos(images)
+    }
+    #endif
+
     private func highlight(_ id: UUID) {
         highlightedMessage = id
         highlightSerial += 1
@@ -1898,6 +2126,12 @@ final class LiveSessionModel {
     /// Long-press Copy. Says so for a moment, since the clipboard shows nothing.
     func copy(_ id: UUID) {
         guard let entry = log.entries.first(where: { $0.id == id }) else { return }
+        if entry.kind == .photo {
+            guard let caption = ChatPhotoCopy.caption(body: entry.body) else { return }
+            copyText(caption)
+            showToast("Copied")
+            return
+        }
         copyText(entry.body)
         showToast("Copied")
     }
@@ -1923,7 +2157,7 @@ final class LiveSessionModel {
         return ChatReplyQuote(
             id: replyingTo,
             sender: original.map { senderName($0.senderId) },
-            body: original?.body
+            body: original.map(ChatThread.quoteText)
         )
     }
 
@@ -1981,11 +2215,18 @@ final class LiveSessionModel {
             sentAt: entry.sentAt,
             replyToId: entry.replyToId,
             kind: entry.kind,
-            bumpOfId: entry.bumpOfId
+            bumpOfId: entry.bumpOfId,
+            attachments: entry.attachments
         )
         // Same id as the first try, so the server's ignore-duplicates keeps one row.
         outbox.add(OutboxItem(message))
-        await deliver(message, session: session)
+        if message.kind == .photo {
+            // Same object paths too: photos already stored are skipped, and one the
+            // bucket already has counts as stored, so there's still one bubble.
+            await deliverPhotos(message, session: session)
+        } else {
+            await deliver(message, session: session)
+        }
     }
 
     /// Presence strip rows for the home header. Only real signals: spot seats,
@@ -2309,10 +2550,24 @@ final class LiveSessionModel {
         case .sent:
             log.markSent(id: message.id)
             outbox.remove(id: message.id, squadId: message.squadId, userId: message.senderId)
+            photoUploads[message.id] = nil
             recoverAfterSend()
         case .staySending:
             break
         case .failed:
+            if message.kind == .photo, let error, let refusal = ChatPhotoRefusal.from(error) {
+                switch refusal {
+                case .unavailable:
+                    photosUnavailable(message)
+                    return
+                case .uploadMissing:
+                    // The server didn't find the files: Retry uploads them all again.
+                    photoUploads[message.id]?.stored = []
+                case .shape:
+                    break
+                }
+            }
+            if message.kind == .photo { photoUploads[message.id]?.phase = .failed }
             if message.kind == .bump, let error, let refusal = ChatBump.refusal(error) {
                 // The server said no to this bump: nothing to retry. Take the card
                 // back out and say why, rather than leave a card nobody else sees.
@@ -2681,6 +2936,10 @@ final class LiveSessionModel {
             unreadMarker.reset()
             replyingTo = nil
             chatCaps = .unknown
+            photoDrafts = []
+            photoUploads = [:]
+            photoLoads = [:]
+            photoViewer = nil
             loadedSquad = requested
             olderPaging = ChatOlderPaging()
             olderPagesLoaded = 0
@@ -2692,7 +2951,15 @@ final class LiveSessionModel {
         chatLoad = .loading
         do {
             let chat = chatService(session)
-            chatCaps = ChatCapabilities(replies: await chat.repliesAvailable(), bumps: await chat.bumpsAvailable())
+            let photosColumn = await chat.photosAvailable()
+            // Both halves, or Add photos stays hidden: 0035's column and 0034's bucket.
+            let photosBucket = photosColumn ? await mediaService(session).available(squadId: requested) : false
+            chatCaps = ChatCapabilities(
+                replies: await chat.repliesAvailable(),
+                bumps: await chat.bumpsAvailable(),
+                photos: photosColumn && photosBucket
+            )
+            if !chatCaps.photos { photoDrafts = [] }
             // The cursor is read first, so nothing marks the chat read between the
             // history landing and the unread divider settling.
             let cursor = try? await chat.ownReadAt(squadId: requested, userId: session.userId)
@@ -2908,8 +3175,23 @@ final class LiveSessionModel {
             accessToken: session.accessToken,
             refresher: tokenRefresher,
             knownReplies: chatCaps.replies ? true : nil,
-            knownBumps: chatCaps.bumps ? true : nil
+            knownBumps: chatCaps.bumps ? true : nil,
+            knownPhotos: chatCaps.photos ? true : nil
         )
+    }
+
+    /// One live photo service per access token, so its signed URLs are reused.
+    private func mediaService(_ session: AuthSession) -> ChatMediaServing {
+        if let mockMedia { return mockMedia }
+        if let liveMedia, liveMedia.token == session.accessToken { return liveMedia.service }
+        let made = SupabaseChatMediaService(
+            config: config,
+            accessToken: session.accessToken,
+            refresher: tokenRefresher,
+            cache: mediaCache
+        )
+        liveMedia = (session.accessToken, made)
+        return made
     }
 
     private var tokenRefresher: TokenRefreshing? { auth as? TokenRefreshing }
@@ -3221,6 +3503,8 @@ struct LiveSessionView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @FocusState private var composerFocused: Bool
+    /// The photo picker's selection, handed to the model and cleared at once.
+    @State private var pickedPhotos: [PhotosPickerItem] = []
 
     init(config: BackendConfig = .fromBundle(), backend: BackendMode = .live, scenario: LaunchScenario = .seated) {
         _model = State(initialValue: LiveSessionModel(config: config, backend: backend, scenario: scenario))
@@ -3293,6 +3577,26 @@ struct LiveSessionView: View {
         .sheet(isPresented: Binding(get: { model.playSheetOpen }, set: { model.playSheetOpen = $0 })) {
             PlaySessionsSheet(model: model)
                 .adoptingLaunchDynamicType()
+        }
+        .fullScreenCover(item: Binding(get: { model.photoViewer }, set: { model.photoViewer = $0 })) { target in
+            ChatPhotoViewer(
+                target: target,
+                load: { path in try await model.photoData(path) },
+                onClose: { model.closePhotoViewer() },
+                onToast: { model.showToast($0) }
+            )
+            .overlay(alignment: .bottom) {
+                if !model.chatToast.isEmpty {
+                    Text(model.chatToast)
+                        .font(SQType.label)
+                        .foregroundStyle(.white)
+                        .padding(SQSpace.m)
+                        .background(.black.opacity(0.7), in: Capsule())
+                        .padding(.bottom, SQSpace.xl)
+                        .accessibilityIdentifier("photo-viewer-toast")
+                }
+            }
+            .adoptingLaunchDynamicType()
         }
         .alert(
             playCancelTarget.map { "Cancel \($0.game)?" } ?? "",
@@ -4306,18 +4610,91 @@ struct LiveSessionView: View {
     }
 
     private var composer: some View {
-        HStack(alignment: .center) {
-            composerPlus
-            TextField("Message", text: Binding(get: { model.draft }, set: { model.draft = $0 }))
-                .textFieldStyle(.roundedBorder)
-                .focused($composerFocused)
-            Button("Send") {
-                SQHaptics.play(.tap)
-                Task { await model.send() }
+        VStack(alignment: .leading, spacing: SQSpace.xs) {
+            if !model.photoDrafts.isEmpty || model.photoPreparing {
+                ChatPhotoTray(photos: model.photoDrafts, preparing: model.photoPreparing) { model.removePhotoDraft($0) }
             }
-            .accessibilityIdentifier("send-message")
+            HStack(alignment: .center) {
+                composerPlus
+                // Only when the server has photos (0035's column and 0034's bucket).
+                if model.chatCaps.photos {
+                    composerAttach
+                }
+                TextField(
+                    model.photoDrafts.isEmpty ? "Message" : ChatPhotoCopy.captionPlaceholder,
+                    text: Binding(get: { model.draft }, set: { model.draft = $0 })
+                )
+                    .textFieldStyle(.roundedBorder)
+                    .focused($composerFocused)
+                Button("Send") {
+                    SQHaptics.play(.tap)
+                    if model.photoDrafts.isEmpty {
+                        Task { await model.send() }
+                    } else {
+                        Task { await model.sendPhotos() }
+                    }
+                }
+                .disabled(model.photoPreparing)
+                .accessibilityIdentifier("send-message")
+            }
+            .frame(maxHeight: composerLine * 3)
         }
-        .frame(maxHeight: composerLine * 3)
+    }
+
+    /// Add photos: the system photo picker (screenshots are in the library),
+    /// up to four per message. DEBUG `-mock-photo-picks` skips the picker.
+    @ViewBuilder
+    private var composerAttach: some View {
+        let room = max(0, ChatPhotoPath.maxPhotos - model.photoDrafts.count)
+        #if DEBUG
+        if model.debugPhotoPicks != nil {
+            Button {
+                SQHaptics.play(.tap)
+                Task { await model.addDebugPhotos() }
+            } label: { attachLabel }
+            .disabled(room == 0 || model.photoPreparing)
+            .accessibilityLabel(ChatPhotoCopy.addLabel)
+            .accessibilityIdentifier("chat-attach")
+        } else {
+            attachPicker(room: room)
+        }
+        #else
+        attachPicker(room: room)
+        #endif
+    }
+
+    private func attachPicker(room: Int) -> some View {
+        PhotosPicker(
+            selection: $pickedPhotos,
+            maxSelectionCount: max(1, room),
+            selectionBehavior: .ordered,
+            matching: .images,
+            photoLibrary: .shared()
+        ) { attachLabel }
+        .disabled(room == 0 || model.photoPreparing)
+        .accessibilityLabel(ChatPhotoCopy.addLabel)
+        .accessibilityIdentifier("chat-attach")
+        .onChange(of: pickedPhotos) { _, items in
+            guard !items.isEmpty else { return }
+            pickedPhotos = []
+            Task {
+                var images: [Data] = []
+                for item in items {
+                    if let data = try? await item.loadTransferable(type: Data.self) { images.append(data) }
+                }
+                if images.count < items.count { model.showToast(ChatPhotoCopy.unreadable) }
+                await model.addPickedPhotos(images)
+            }
+        }
+    }
+
+    private var attachLabel: some View {
+        Image(systemName: "photo.on.rectangle.angled")
+            .font(.title3.weight(.semibold))
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .foregroundStyle(SQColor.signal)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
     }
 
     /// The + menu: Game on (`/spots` does the same), schedule a session, side threads.
@@ -4848,15 +5225,7 @@ struct LiveSessionView: View {
                 // The bubble shape itself is the accessibility element (a button), so
                 // its frame is the bubble, not the full-width row around it. A SwiftUI
                 // Button here reported the row's frame on device and simulator.
-                Text(entry.body)
-                    .font(SQType.body)
-                    .foregroundStyle(bubbleInk(bubble))
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, SQSpace.m)
-                    .padding(.vertical, SQSpace.s)
-                    .frame(minHeight: 44)
-                    .background(bubbleFill(bubble), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                bubbleBody(bubble)
                     // The original a bump card jumped to, for a few seconds.
                     .overlay {
                         if highlighted {
@@ -4873,10 +5242,14 @@ struct LiveSessionView: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityAddTraits(.isButton)
                     .accessibilityLabel(ChatSpeech.bubble(bubble))
-                    .accessibilityValue(highlighted ? ChatBumpJump.highlightedValue : "")
+                    .accessibilityValue(highlighted ? ChatBumpJump.highlightedValue : photoValue(entry))
+                    // A photo opens full screen; VoiceOver's double-tap does the same.
+                    .accessibilityHint(entry.kind == .photo ? "Opens the photo" : "")
                     // Not spoken; lets UI tests read sender grouping without measuring gaps.
                     .accessibilityIdentifier(ChatSeed.bubbleIdentifier(for: entry.id, startsGroup: bubble.startsGroup))
-                    .accessibilityAction { model.selectedMessage = entry.id }
+                    .accessibilityAction {
+                        if entry.kind == .photo { model.openPhoto(entry.id, index: 0) } else { model.selectedMessage = entry.id }
+                    }
                     .accessibilityActions {
                         ForEach(actions, id: \.title) { action in
                             Button(action.title) { run(action, on: entry.id) }
@@ -4899,6 +5272,14 @@ struct LiveSessionView: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier(ChatSeed.reactionsIdentifier(for: entry.id))
                     .padding(.top, 2)
+                }
+                if entry.kind == .photo, entry.delivery == .sending, let upload = model.photoUploads[entry.id] {
+                    Text(upload.phase == .finishing ? "Sending…" : ChatPhotoCopy.uploading(done: upload.done, total: upload.total))
+                        .font(SQType.micro)
+                        .foregroundStyle(SQColor.subtle)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityValue("\(upload.percent)%")
+                        .accessibilityIdentifier("photo-upload-progress")
                 }
                 if let caption = bubble.caption {
                     Text(caption)
@@ -4991,6 +5372,52 @@ struct LiveSessionView: View {
                 Button { run(.retry, on: id) } label: { Label("Retry sending", systemImage: "arrow.clockwise") }
             }
         }
+    }
+
+    /// A text message's bubble, or a photo message's photos with the caption under them.
+    @ViewBuilder
+    private func bubbleBody(_ bubble: ChatBubble) -> some View {
+        let entry = bubble.entry
+        if entry.kind == .photo, !entry.attachments.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                ChatPhotoGrid(
+                    attachments: entry.attachments,
+                    upload: entry.delivery == .sending ? model.photoUploads[entry.id] : nil,
+                    failed: entry.delivery == .failed,
+                    load: { path in try await model.photoData(path) },
+                    report: { path, state in model.photoLoad(path, state) },
+                    onOpen: { index in model.openPhoto(entry.id, index: index) }
+                )
+                if let caption = ChatPhotoCopy.caption(body: entry.body) {
+                    Text(caption)
+                        .font(SQType.body)
+                        .foregroundStyle(bubbleInk(bubble))
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, SQSpace.m)
+                        .padding(.vertical, SQSpace.s)
+                        .frame(maxWidth: ChatPhotoGrid.width, alignment: .leading)
+                }
+            }
+            .frame(minHeight: 44)
+            .background(bubbleFill(bubble), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        } else {
+            Text(entry.body)
+                .font(SQType.body)
+                .foregroundStyle(bubbleInk(bubble))
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, SQSpace.m)
+                .padding(.vertical, SQSpace.s)
+                .frame(minHeight: 44)
+                .background(bubbleFill(bubble), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+    }
+
+    /// A photo bubble's accessibility value: how its photos are loading.
+    private func photoValue(_ entry: ChatEntry) -> String {
+        guard entry.kind == .photo else { return "" }
+        return ChatPhotoLoad.summary(entry.attachments.map { model.photoLoads[$0.path] })
     }
 
     private func bubbleFill(_ bubble: ChatBubble) -> Color {

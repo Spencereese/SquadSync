@@ -343,7 +343,7 @@ enum ChatThread {
                         return ChatReplyQuote(
                             id: replyId,
                             sender: original.map { name(for: $0.senderId, context: context) },
-                            body: original?.body
+                            body: original.map(quoteText)
                         )
                     },
                     bump: entry.kind == .bump ? ChatBump.card(for: entry, original: entry.bumpOfId.flatMap { byId[$0] }, context: context) : nil
@@ -351,6 +351,12 @@ enum ChatThread {
             }
         }
         return rows
+    }
+
+    /// A message as a quote (reply banner, reply quote, bump card): its text, or
+    /// "Photo" (with the caption) for a photo.
+    static func quoteText(_ entry: ChatEntry) -> String {
+        entry.kind == .photo ? ChatPhotoCopy.quote(body: entry.body, count: entry.attachments.count) : entry.body
     }
 
     static func name(for userId: UUID, context: Context) -> String {
@@ -520,6 +526,9 @@ enum ChatSpeech {
     /// it, so they are not repeated here.
     static func bubble(_ bubble: ChatBubble) -> String {
         if let bump = bubble.bump { return bump.spoken(time: bubble.time) }
+        if bubble.entry.kind == .photo {
+            return ChatPhotoCopy.spoken(sender: bubble.senderName, body: bubble.entry.body, count: bubble.entry.attachments.count, time: bubble.time)
+        }
         return "\(bubble.senderName), \(bubble.entry.body), \(bubble.time)"
     }
 }
@@ -543,6 +552,11 @@ enum ChatBump {
         bodyPrefix + snippet(original)
     }
 
+    /// A bump's body for this original: a photo is quoted as "Photo".
+    static func body(original: ChatEntry) -> String {
+        body(original: ChatThread.quoteText(original))
+    }
+
     /// Whitespace folded to single spaces, cut at `limit` characters (never inside
     /// an emoji) with an ellipsis.
     static func snippet(_ text: String, limit: Int = snippetLimit) -> String {
@@ -564,14 +578,14 @@ enum ChatBump {
             originalId: entry.bumpOfId,
             bumper: ChatThread.name(for: entry.senderId, context: context),
             sender: original.map { ChatThread.name(for: $0.senderId, context: context) },
-            body: original?.body ?? snippet(inBody: entry.body)
+            body: original.map(ChatThread.quoteText) ?? snippet(inBody: entry.body)
         )
     }
 
     /// Only a delivered plain message can be bumped: not one still sending or
     /// failed (nobody else has it), and never a bump (no bump of a bump).
     static func canBump(_ entry: ChatEntry) -> Bool {
-        entry.delivery == .sent && entry.kind == .text
+        entry.delivery == .sent && (entry.kind == .text || entry.kind == .photo)
     }
 
     /// Why the server said no to a bump. Each one is final for this attempt: the
@@ -648,7 +662,8 @@ enum ChatAction: Equatable, CaseIterable {
         if entry.delivery == .sent { actions.append(.react) }
         if entry.delivery == .sent, repliesAvailable { actions.append(.reply) }
         if bumpsAvailable, ChatBump.canBump(entry) { actions.append(.bump) }
-        actions.append(.copy)
+        // A photo copies its caption; one without a caption has no text to copy.
+        if entry.kind != .photo || ChatPhotoCopy.caption(body: entry.body) != nil { actions.append(.copy) }
         if entry.delivery == .failed { actions.append(.retry) }
         return actions
     }
@@ -659,8 +674,10 @@ struct ChatCapabilities: Equatable {
     var replies: Bool
     /// 0032 is there (`kind`, `bump_of_id`, and the bump guard).
     var bumps: Bool = false
+    /// 0035's `attachments` and 0034's bucket are both there.
+    var photos: Bool = false
 
-    static let unknown = ChatCapabilities(replies: false, bumps: false)
+    static let unknown = ChatCapabilities(replies: false, bumps: false, photos: false)
     static let repliesUnavailable = "Replies aren't set up on this server yet."
     static let bumpsUnavailable = "Bumps aren't set up on this server yet."
 }

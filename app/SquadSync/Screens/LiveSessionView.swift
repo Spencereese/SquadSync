@@ -24,7 +24,16 @@ final class LiveSessionModel {
     var displayName = ""
     var defaultGame = "Call of Duty"
     var squad: SquadRecord?
-    var log = ChatLog()
+    var log = ChatLog() {
+        didSet {
+            // A photo can end up sent without its own send finishing (the send's
+            // answer was lost and a poll or the socket brought the row): its upload
+            // state goes then too. Only written when there's something to drop.
+            guard !photoUploads.isEmpty else { return }
+            let finished = ChatPhotoUpload.finished(Array(photoUploads.keys), delivery: { id in log.entries.first { $0.id == id }?.delivery })
+            for id in finished { photoUploads[id] = nil }
+        }
+    }
     var draft = ""
     var squadName = ""
     var squadNameError = ""
@@ -5609,20 +5618,17 @@ struct LiveSessionView: View {
                     .accessibilityIdentifier(ChatSeed.reactionsIdentifier(for: entry.id))
                     .padding(.top, 2)
                 }
-                if entry.kind == .photo, entry.delivery == .sending, let upload = model.photoUploads[entry.id] {
-                    Text(upload.phase == .finishing ? "Sending…" : ChatPhotoCopy.uploading(done: upload.done, total: upload.total))
-                        .font(SQType.micro)
-                        .foregroundStyle(SQColor.subtle)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityValue("\(upload.percent)%")
-                        .accessibilityIdentifier("photo-upload-progress")
-                }
-                if let caption = bubble.caption {
-                    Text(caption)
+                // One line: upload progress while a photo goes up, then the delivery
+                // caption. It was two views (a progress line removed while "Sending…"
+                // turned into "Sent"), and the accessibility tree could catch "Sent"
+                // with the progress line not yet gone. One element can't disagree.
+                if let status = ChatStatusLine.make(kind: entry.kind, delivery: entry.delivery, upload: model.photoUploads[entry.id], caption: bubble.caption) {
+                    Text(status.text)
                         .font(SQType.micro)
                         .foregroundStyle(entry.delivery == .failed ? SQColor.danger : SQColor.subtle)
                         .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("delivery-caption")
+                        .accessibilityValue(status.value)
+                        .accessibilityIdentifier(status.identifier)
                 }
                 if let seen = bubble.seen {
                     Text(seen)

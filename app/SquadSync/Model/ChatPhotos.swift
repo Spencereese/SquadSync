@@ -250,6 +250,11 @@ struct ChatPhotoUpload: Equatable {
 
     /// Indices still to upload, in order.
     var pending: [Int] { (0..<total).filter { !stored.contains($0) } }
+
+    /// Uploads whose message is now sent, so their progress can go.
+    static func finished(_ ids: [UUID], delivery: (UUID) -> Delivery?) -> [UUID] {
+        ids.filter { delivery($0) == .sent }
+    }
 }
 
 /// Why a photo send stopped.
@@ -342,4 +347,58 @@ struct ChatPhotoViewerTarget: Identifiable, Equatable {
     let paths: [String]
     var index: Int
     var id: UUID { messageId }
+}
+
+/// When a drag on the full-screen viewer closes it, like Photos and Messenger:
+/// mostly vertical, not zoomed in, and either far enough or flicked.
+enum ChatPhotoDismiss {
+    /// Points of vertical travel that close the viewer on release.
+    static let distance: Double = 120
+    /// Where the drag would coast to; a flick past this closes too.
+    static let predictedDistance: Double = 300
+    /// Points per second that count as a flick, once it has moved a little.
+    static let flickVelocity: Double = 800
+    static let flickMinimum: Double = 30
+
+    static func isVertical(dx: Double, dy: Double) -> Bool {
+        abs(dy) > abs(dx)
+    }
+
+    static func shouldDismiss(zoomed: Bool, dx: Double, dy: Double, predictedDy: Double, velocityDy: Double) -> Bool {
+        guard !zoomed, isVertical(dx: dx, dy: dy) else { return false }
+        if abs(dy) >= distance { return true }
+        if abs(predictedDy) >= predictedDistance { return true }
+        return abs(velocityDy) >= flickVelocity && abs(dy) >= flickMinimum
+    }
+}
+
+/// The one status line under a message: upload progress while a photo goes up,
+/// otherwise the delivery caption ("Sending…", "Sent", "Not delivered"). One
+/// line, so progress and "Sent" can never show at the same time.
+struct ChatStatusLine: Equatable {
+    enum Role: Equatable {
+        case upload
+        case delivery
+    }
+
+    let text: String
+    let role: Role
+    /// The accessibility value: the upload percent, empty for a delivery caption.
+    let value: String
+
+    static let uploadIdentifier = "photo-upload-progress"
+    static let deliveryIdentifier = "delivery-caption"
+
+    var identifier: String { role == .upload ? Self.uploadIdentifier : Self.deliveryIdentifier }
+
+    /// Upload progress only for a photo that is still sending and has an upload
+    /// in hand; a stale upload on a sent or failed message is ignored.
+    static func make(kind: MessageKind, delivery: Delivery, upload: ChatPhotoUpload?, caption: String?) -> ChatStatusLine? {
+        if kind == .photo, delivery == .sending, let upload, upload.phase != .failed {
+            let text = upload.phase == .finishing ? "Sending…" : ChatPhotoCopy.uploading(done: upload.done, total: upload.total)
+            return ChatStatusLine(text: text, role: .upload, value: "\(upload.percent)%")
+        }
+        guard let caption else { return nil }
+        return ChatStatusLine(text: caption, role: .delivery, value: "")
+    }
 }

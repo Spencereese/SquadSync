@@ -25,6 +25,42 @@ struct ChatReplyQuote: Equatable {
     }
 }
 
+/// The card a bump shows: who bumped, and a quote of the original. The quote
+/// comes from the loaded thread when the original is there, otherwise from the
+/// bump's own body (which carries a snippet of it), so a card whose original is
+/// pages back still says what it was.
+struct ChatBumpCard: Equatable {
+    /// The original. Nil once it was deleted after the bump.
+    let originalId: UUID?
+    /// "You" or the bumper's name.
+    let bumper: String
+    /// The original's sender, when it's loaded.
+    let sender: String?
+    /// The original's text, or the snippet in the bump's body, or nil.
+    let body: String?
+
+    static let deleted = "The original message was deleted."
+    static let unknown = "Original message isn't loaded."
+
+    var title: String { "\(bumper) bumped a message" }
+
+    var quote: String {
+        guard originalId != nil else { return Self.deleted }
+        guard let body, !body.isEmpty else { return Self.unknown }
+        guard let sender else { return body }
+        return "\(sender): \(body)"
+    }
+
+    /// The card's VoiceOver line, with the time from the bubble.
+    func spoken(time: String) -> String {
+        "\(title). \(quote), \(time)"
+    }
+
+    var hint: String {
+        originalId == nil ? "" : "Shows the original message"
+    }
+}
+
 /// How one message sits in the thread.
 struct ChatBubble: Equatable {
     let entry: ChatEntry
@@ -40,6 +76,8 @@ struct ChatBubble: Equatable {
     /// Only on the latest message in the thread, and only when someone read it.
     let seen: String?
     let reply: ChatReplyQuote?
+    /// Set only for a bump (0032 `kind = 'bump'`): draw the bump card, not a bubble.
+    var bump: ChatBumpCard? = nil
 
     /// Your messages sit on the trailing side in the accent color; everyone
     /// else's on the leading side. Reactions and the picker follow the bubble.
@@ -300,14 +338,15 @@ enum ChatThread {
                     time: context.clock.time(entry.sentAt),
                     caption: mine ? caption(entry, isLatestMine: entry.id == latestMine?.id, hasSeenLine: seen != nil) : nil,
                     seen: seen,
-                    reply: entry.replyToId.map { replyId in
+                    reply: entry.kind == .bump ? nil : entry.replyToId.map { replyId in
                         let original = byId[replyId]
                         return ChatReplyQuote(
                             id: replyId,
                             sender: original.map { name(for: $0.senderId, context: context) },
                             body: original?.body
                         )
-                    }
+                    },
+                    bump: entry.kind == .bump ? ChatBump.card(for: entry, original: entry.bumpOfId.flatMap { byId[$0] }, context: context) : nil
                 )))
             }
         }
@@ -322,6 +361,8 @@ enum ChatThread {
     /// Same sender, same day, within the gap, and nothing else in between.
     static func continues(previous: SpotThreadItem?, current: ChatEntry, clock: ChatClock) -> Bool {
         guard case .message(let before) = previous else { return false }
+        // A bump card stands on its own: it never joins a run, and nothing joins it.
+        guard before.kind == .text, current.kind == .text else { return false }
         return before.senderId == current.senderId
             && clock.sameDay(before.sentAt, current.sentAt)
             && current.sentAt.timeIntervalSince(before.sentAt) < groupGap
@@ -478,14 +519,112 @@ enum ChatSpeech {
     /// chips, delivery caption, and seen line are their own elements right next to
     /// it, so they are not repeated here.
     static func bubble(_ bubble: ChatBubble) -> String {
-        "\(bubble.senderName), \(bubble.entry.body), \(bubble.time)"
+        if let bump = bubble.bump { return bump.spoken(time: bubble.time) }
+        return "\(bubble.senderName), \(bubble.entry.body), \(bubble.time)"
     }
 }
 
-/// Long-press actions for one message. Reply only when the server has `reply_to_id`.
+/// Identifiers and values the bump card and its jump expose (UI tests read them).
+enum ChatBumpJump {
+    static let cardIdentifier = "bump-card"
+    /// The accessibility value on the original's bubble while it's outlined.
+    static let highlightedValue = "Highlighted"
+}
+
+/// Bumps (0032): the card, the body a bump row carries, and what the server's
+/// refusals mean. Pure, so the rules are unit tested.
+enum ChatBump {
+    /// A bump row's body. Old builds (which don't know `kind`) show it as a plain
+    /// message, so it says what happened; this build draws the card instead.
+    static let bodyPrefix = "Bumped: "
+    static let snippetLimit = 100
+
+    static func body(original: String) -> String {
+        bodyPrefix + snippet(original)
+    }
+
+    /// Whitespace folded to single spaces, cut at `limit` characters (never inside
+    /// an emoji) with an ellipsis.
+    static func snippet(_ text: String, limit: Int = snippetLimit) -> String {
+        let folded = text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
+        guard folded.count > limit else { return folded }
+        let cut = String(folded.prefix(limit - 1))
+        return cut.trimmingCharacters(in: .whitespaces) + "…"
+    }
+
+    /// The snippet a bump's body carries, or nil when it doesn't have one.
+    static func snippet(inBody body: String) -> String? {
+        guard body.hasPrefix(bodyPrefix) else { return nil }
+        let rest = String(body.dropFirst(bodyPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return rest.isEmpty ? nil : rest
+    }
+
+    static func card(for entry: ChatEntry, original: ChatEntry?, context: ChatThread.Context) -> ChatBumpCard {
+        ChatBumpCard(
+            originalId: entry.bumpOfId,
+            bumper: ChatThread.name(for: entry.senderId, context: context),
+            sender: original.map { ChatThread.name(for: $0.senderId, context: context) },
+            body: original?.body ?? snippet(inBody: entry.body)
+        )
+    }
+
+    /// Only a delivered plain message can be bumped: not one still sending or
+    /// failed (nobody else has it), and never a bump (no bump of a bump).
+    static func canBump(_ entry: ChatEntry) -> Bool {
+        entry.delivery == .sent && entry.kind == .text
+    }
+
+    /// Why the server said no to a bump. Each one is final for this attempt: the
+    /// card comes out of the thread and a short line says why. Anything else (no
+    /// network, a server error) leaves it as "Not delivered" with Retry, like any
+    /// message.
+    enum Refusal: Equatable {
+        case tooSoon
+        case recentlyBumped
+        case bumpOfBump
+        case originalMissing
+        case unavailable
+
+        var text: String {
+            switch self {
+            case .tooSoon: "You just bumped something. Try again in a minute."
+            case .recentlyBumped: "That message was bumped in the last 10 minutes."
+            case .bumpOfBump: "You can't bump a bump. Bump the original message."
+            case .originalMissing: "That message isn't in this chat anymore."
+            case .unavailable: ChatCapabilities.bumpsUnavailable
+            }
+        }
+    }
+
+    static func refusal(_ error: Error) -> Refusal? {
+        guard let failure = error as? BackendFailure else { return nil }
+        switch failure {
+        case .notSetUp:
+            return .unavailable
+        case .rejected(let message):
+            let text = message.lowercased()
+            if text.contains("sq8_bump_user_cooldown") { return .tooSoon }
+            if text.contains("sq8_bump_message_cooldown") { return .recentlyBumped }
+            if text.contains("sq8_bump_of_bump") { return .bumpOfBump }
+            if text.contains("sq8_bump_original_missing") { return .originalMissing }
+            // A server without 0032: PostgREST can't find the column it was sent.
+            let namesColumn = text.contains("'kind'") || text.contains("'bump_of_id'")
+                || text.contains(".kind") || text.contains("bump_of_id")
+            if namesColumn, text.contains("column") { return .unavailable }
+            if text.contains("pgrst204") { return .unavailable }
+            return nil
+        default:
+            return nil
+        }
+    }
+}
+
+/// Long-press actions for one message. Reply only when the server has `reply_to_id`;
+/// Bump only when it has 0032's `kind` and `bump_of_id`.
 enum ChatAction: Equatable, CaseIterable {
     case react
     case reply
+    case bump
     case copy
     case retry
 
@@ -493,15 +632,22 @@ enum ChatAction: Equatable, CaseIterable {
         switch self {
         case .react: "React"
         case .reply: "Reply"
+        case .bump: "Bump"
         case .copy: "Copy"
         case .retry: "Retry sending"
         }
     }
 
-    static func available(for entry: ChatEntry, repliesAvailable: Bool) -> [ChatAction] {
+    /// A bump card offers only Retry (when it failed): it isn't a message to
+    /// react to, reply to, copy, or bump again.
+    static func available(for entry: ChatEntry, repliesAvailable: Bool, bumpsAvailable: Bool = false) -> [ChatAction] {
+        if entry.kind == .bump {
+            return entry.delivery == .failed ? [.retry] : []
+        }
         var actions: [ChatAction] = []
         if entry.delivery == .sent { actions.append(.react) }
         if entry.delivery == .sent, repliesAvailable { actions.append(.reply) }
+        if bumpsAvailable, ChatBump.canBump(entry) { actions.append(.bump) }
         actions.append(.copy)
         if entry.delivery == .failed { actions.append(.retry) }
         return actions
@@ -511,9 +657,12 @@ enum ChatAction: Equatable, CaseIterable {
 /// What the server lets the chat do. Probed read-only; unknown means off.
 struct ChatCapabilities: Equatable {
     var replies: Bool
+    /// 0032 is there (`kind`, `bump_of_id`, and the bump guard).
+    var bumps: Bool = false
 
-    static let unknown = ChatCapabilities(replies: false)
+    static let unknown = ChatCapabilities(replies: false, bumps: false)
     static let repliesUnavailable = "Replies aren't set up on this server yet."
+    static let bumpsUnavailable = "Bumps aren't set up on this server yet."
 }
 
 /// History load for the open squad.

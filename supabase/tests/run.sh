@@ -91,4 +91,10 @@ bash "$root/tests/sq8_spot_expiry_race.sh"
 bash "$root/tests/sq8_concurrency.sh"
 bash "$root/tests/sq8_cap_unlocked.sh"
 
+# 0032 bump goes on last, the way it would land on live data.
+psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261129_0032_message_bump.sql"
+psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261129_0032_message_bump.sql"
+psql -v ON_ERROR_STOP=1 -f "$root/tests/sq8_message_bump.sql"
+bash "$root/tests/sq8_bump_race.sh"
+
 echo "sq8 sql tests passed"

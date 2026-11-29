@@ -300,7 +300,7 @@ final class ChatThreadTests: XCTestCase {
         XCTAssertEqual(ChatAction.available(for: sent, repliesAvailable: false), [.react, .copy])
         XCTAssertEqual(ChatAction.available(for: entry(2, me, at: 0, delivery: .failed), repliesAvailable: true), [.copy, .retry])
         XCTAssertEqual(ChatAction.available(for: entry(3, me, at: 0, delivery: .sending), repliesAvailable: true), [.copy])
-        XCTAssertEqual(ChatAction.allCases.map(\.title), ["React", "Reply", "Copy", "Retry sending"])
+        XCTAssertEqual(ChatAction.allCases.map(\.title), ["React", "Reply", "Bump", "Copy", "Retry sending"])
     }
 
     func testHistoryStatesSayWhatIsHappening() {
@@ -593,5 +593,374 @@ final class ChatServerTests: XCTestCase {
     func testThreadIsNonLazyOnlyAtAccessibilitySizes() {
         XCTAssertFalse(ChatListStack.isLazy(accessibilitySize: true))
         XCTAssertTrue(ChatListStack.isLazy(accessibilitySize: false))
+    }
+}
+
+/// Bumps (0032): the card a bump row draws, its place in the thread, the
+/// long-press offer, the server's refusals, and the wire shape. Foundation only.
+final class ChatBumpTests: XCTestCase {
+    private let me = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+    private let riley = UUID(uuidString: "00000000-0000-0000-0000-000000000011")!
+    private let alex = UUID(uuidString: "00000000-0000-0000-0000-000000000012")!
+    private let squad = UUID(uuidString: "00000000-0000-0000-0000-00000000C001")!
+    private let now = Date(timeIntervalSince1970: 1_794_949_440)
+
+    private var clock: ChatClock {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Chicago")!
+        return ChatClock(calendar: calendar, locale: Locale(identifier: "en_US"))
+    }
+
+    private func id(_ n: Int) -> UUID {
+        UUID(uuidString: String(format: "00000000-0000-0000-0000-%012d", n))!
+    }
+
+    private func text(_ n: Int, _ sender: UUID, _ body: String, at offset: TimeInterval, delivery: Delivery = .sent) -> ChatEntry {
+        ChatEntry(id: id(n), senderId: sender, body: body, sentAt: now.addingTimeInterval(offset), delivery: delivery)
+    }
+
+    private func bump(_ n: Int, _ sender: UUID, of original: UUID?, body: String, at offset: TimeInterval, delivery: Delivery = .sent) -> ChatEntry {
+        ChatEntry(id: id(n), senderId: sender, body: body, sentAt: now.addingTimeInterval(offset), delivery: delivery, kind: .bump, bumpOfId: original)
+    }
+
+    private func context() -> ChatThread.Context {
+        ChatThread.Context(
+            viewerId: me,
+            names: [riley: "Riley", alex: "Alex", me: "Spencer"],
+            reads: [],
+            unreadAnchor: nil,
+            clock: clock,
+            now: now
+        )
+    }
+
+    private func bubbles(_ entries: [ChatEntry]) -> [ChatBubble] {
+        ChatThread.rows(items: entries.map { .message($0) }, context: context())
+            .compactMap { if case .message(let bubble) = $0 { return bubble } else { return nil } }
+    }
+
+    func testABumpDrawsACardThatQuotesTheLoadedOriginal() {
+        let original = text(1, alex, "Who's on tonight?", at: -3600)
+        let shown = bubbles([original, text(2, riley, "later", at: -1800), bump(3, me, of: original.id, body: "Bumped: Who's on tonight?", at: 0)])
+        XCTAssertNil(shown[0].bump, "A plain message isn't a card")
+        let card = try? XCTUnwrap(shown[2].bump)
+        XCTAssertEqual(card?.title, "You bumped a message")
+        XCTAssertEqual(card?.quote, "Alex: Who's on tonight?")
+        XCTAssertEqual(card?.originalId, original.id)
+        XCTAssertEqual(card?.hint, "Shows the original message")
+        XCTAssertEqual(ChatSpeech.bubble(shown[2]), "You bumped a message. Alex: Who's on tonight?, 3:04 PM")
+        XCTAssertNil(shown[2].reply, "A bump has no reply quote")
+        XCTAssertEqual(shown[0].entry.sentAt, now.addingTimeInterval(-3600), "The original stays where it was")
+    }
+
+    func testACardWhoseOriginalIsPagesBackQuotesTheSnippetInItsBody() {
+        let shown = bubbles([bump(3, riley, of: id(99), body: "Bumped: Long thread message 1", at: 0)])
+        XCTAssertEqual(shown[0].bump?.title, "Riley bumped a message")
+        XCTAssertEqual(shown[0].bump?.quote, "Long thread message 1")
+        let bare = bubbles([bump(4, riley, of: id(99), body: "odd body", at: 0)])
+        XCTAssertEqual(bare[0].bump?.quote, ChatBumpCard.unknown, "Nothing is invented")
+        let gone = bubbles([bump(5, riley, of: nil, body: "Bumped: was here", at: 0)])
+        XCTAssertEqual(gone[0].bump?.quote, ChatBumpCard.deleted)
+        XCTAssertEqual(gone[0].bump?.hint, "")
+    }
+
+    func testACardNeverJoinsARunOfMessages() {
+        let shown = bubbles([
+            text(1, me, "one", at: -30),
+            bump(2, me, of: id(1), body: "Bumped: one", at: -20),
+            text(3, me, "two", at: -10)
+        ])
+        XCTAssertEqual(shown.map(\.startsGroup), [true, true, true])
+        XCTAssertEqual(shown.map(\.endsGroup), [true, true, true])
+    }
+
+    func testLongPressOffersBumpOnlyOnADeliveredPlainMessageWhenTheServerHasIt() {
+        let sent = text(1, riley, "gg", at: 0)
+        XCTAssertEqual(ChatAction.available(for: sent, repliesAvailable: true, bumpsAvailable: true), [.react, .reply, .bump, .copy])
+        XCTAssertEqual(ChatAction.available(for: sent, repliesAvailable: true, bumpsAvailable: false), [.react, .reply, .copy])
+        XCTAssertEqual(ChatAction.available(for: sent, repliesAvailable: true), [.react, .reply, .copy], "Off unless probed")
+        XCTAssertEqual(ChatAction.available(for: text(2, me, "x", at: 0, delivery: .sending), repliesAvailable: true, bumpsAvailable: true), [.copy])
+        XCTAssertEqual(ChatAction.available(for: text(3, me, "x", at: 0, delivery: .failed), repliesAvailable: true, bumpsAvailable: true), [.copy, .retry])
+        let card = bump(4, me, of: id(1), body: "Bumped: gg", at: 0)
+        XCTAssertEqual(ChatAction.available(for: card, repliesAvailable: true, bumpsAvailable: true), [], "No bump of a bump")
+        var failedCard = card
+        failedCard.delivery = .failed
+        XCTAssertEqual(ChatAction.available(for: failedCard, repliesAvailable: true, bumpsAvailable: true), [.retry])
+    }
+
+    func testTheBodyCarriesAShortSnippetForOldBuilds() {
+        XCTAssertEqual(ChatBump.body(original: "Who's on tonight?"), "Bumped: Who's on tonight?")
+        XCTAssertEqual(ChatBump.body(original: "  line one\n\n line two "), "Bumped: line one line two")
+        let long = ChatBump.snippet(String(repeating: "a", count: 300))
+        XCTAssertEqual(long.count, ChatBump.snippetLimit)
+        XCTAssertTrue(long.hasSuffix("…"))
+        let emoji = ChatBump.snippet(String(repeating: "🎮", count: 150))
+        XCTAssertEqual(emoji.count, ChatBump.snippetLimit, "Cut on characters, never inside an emoji")
+        XCTAssertEqual(ChatBump.snippet(inBody: "Bumped: gg"), "gg")
+        XCTAssertNil(ChatBump.snippet(inBody: "Bumped: "))
+        XCTAssertNil(ChatBump.snippet(inBody: "gg"))
+    }
+
+    func testServerRefusalsMapToFriendlyLinesAndNetworkFailuresDoNot() {
+        let cases: [(String, ChatBump.Refusal)] = [
+            ("sq8_bump_user_cooldown", .tooSoon),
+            ("sq8_bump_message_cooldown", .recentlyBumped),
+            ("sq8_bump_of_bump", .bumpOfBump),
+            ("sq8_bump_original_missing", .originalMissing),
+            ("Could not find the 'bump_of_id' column of 'sq8_messages' in the schema cache", .unavailable),
+            ("Could not find the 'kind' column of 'sq8_messages' in the schema cache", .unavailable)
+        ]
+        for (message, expected) in cases {
+            XCTAssertEqual(ChatBump.refusal(BackendFailure.rejected(message)), expected, message)
+        }
+        XCTAssertEqual(ChatBump.refusal(BackendFailure.notSetUp(.messages)), .unavailable)
+        XCTAssertNil(ChatBump.refusal(BackendFailure.reconnecting), "Offline is Not delivered with Retry")
+        XCTAssertNil(ChatBump.refusal(BackendFailure.rejected("Debug send failed.")))
+        XCTAssertNil(ChatBump.refusal(URLError(.timedOut)))
+        XCTAssertEqual(ChatBump.Refusal.tooSoon.text, "You just bumped something. Try again in a minute.")
+        XCTAssertEqual(ChatBump.Refusal.recentlyBumped.text, "That message was bumped in the last 10 minutes.")
+        XCTAssertEqual(ChatBump.Refusal.unavailable.text, ChatCapabilities.bumpsUnavailable)
+    }
+
+    func testTheLogKeepsABumpABumpThroughEchoesAndReads() {
+        var log = ChatLog()
+        log.beginSend(id: id(7), senderId: me, body: "Bumped: gg", now: now, kind: .bump, bumpOfId: id(1))
+        XCTAssertEqual(log.entries.first?.kind, .bump)
+        XCTAssertEqual(log.entries.first?.delivery, .sending)
+        // A read that didn't select kind (a stale service) doesn't turn it back into text.
+        log.ingest([ChatEntry(id: id(7), senderId: me, body: "Bumped: gg", sentAt: now.addingTimeInterval(1), delivery: .sent)])
+        XCTAssertEqual(log.entries.first?.kind, .bump)
+        XCTAssertEqual(log.entries.first?.bumpOfId, id(1))
+        XCTAssertEqual(log.entries.first?.sentAt, now.addingTimeInterval(1), "The server's clock wins")
+        // The original was deleted later: the server's null wins.
+        log.ingest([ChatEntry(id: id(7), senderId: me, body: "Bumped: gg", sentAt: now, delivery: .sent, kind: .bump, bumpOfId: nil)])
+        XCTAssertNil(log.entries.first?.bumpOfId)
+    }
+
+    func testTheSendBodyNamesKindAndBumpOfIdOnlyForABump() throws {
+        let plain = RemoteMessage(id: UUID(), squadId: squad, senderId: me, body: "hi", sentAt: now)
+        let plainJSON = String(decoding: try BackendJSON.encoder.encode(plain), as: UTF8.self)
+        XCTAssertFalse(plainJSON.contains("\"kind\""), plainJSON)
+        XCTAssertFalse(plainJSON.contains("bump_of_id"), plainJSON)
+        let original = UUID()
+        let bump = RemoteMessage(id: UUID(), squadId: squad, senderId: me, body: "Bumped: hi", sentAt: now, kind: .bump, bumpOfId: original)
+        let bumpJSON = String(decoding: try BackendJSON.encoder.encode(bump), as: UTF8.self)
+        XCTAssertTrue(bumpJSON.contains("\"kind\":\"bump\""), bumpJSON)
+        XCTAssertTrue(bumpJSON.contains(original.uuidString), bumpJSON)
+    }
+
+    func testRowsDecodeKindAndAnUnknownKindReadsAsText() throws {
+        let original = UUID()
+        func row(_ kind: String?, bumpOf: UUID?) -> String {
+            let kindText = kind.map { "\"\($0)\"" } ?? "null"
+            let bumpText = bumpOf.map { "\"\($0.uuidString)\"" } ?? "null"
+            return #"{"id":"\#(UUID().uuidString)","squad_id":"\#(squad.uuidString)","sender_id":"\#(me.uuidString)","body":"b","sent_at":"2026-11-17T21:00:00Z","kind":\#(kindText),"bump_of_id":\#(bumpText)}"#
+        }
+        let rows = try BackendJSON.decoder.decode([RemoteMessage].self, from: Data("[\(row("bump", bumpOf: original)),\(row("text", bumpOf: nil)),\(row("poll", bumpOf: nil)),\(row(nil, bumpOf: nil))]".utf8))
+        XCTAssertEqual(rows.map(\.kind), [.bump, .text, .text, .text])
+        XCTAssertEqual(rows.first?.bumpOfId, original)
+        XCTAssertEqual(rows.first?.entry().kind, .bump)
+        let old = try BackendJSON.decoder.decode([RemoteMessage].self, from: Data(#"[{"id":"\#(UUID().uuidString)","squad_id":"\#(squad.uuidString)","sender_id":"\#(me.uuidString)","body":"b","sent_at":"2026-11-17T21:00:00Z"}]"#.utf8))
+        XCTAssertEqual(old.first?.kind, .text, "A server without 0032 still decodes")
+    }
+
+    func testARealtimeRecordCarriesTheBump() {
+        let original = UUID()
+        let record: [String: Any] = [
+            "id": UUID().uuidString, "squad_id": squad.uuidString, "sender_id": riley.uuidString,
+            "body": "Bumped: gg", "sent_at": "2026-11-17T21:00:00Z", "kind": "bump", "bump_of_id": original.uuidString
+        ]
+        let message = RemoteMessage(record: record)
+        XCTAssertEqual(message?.kind, .bump)
+        XCTAssertEqual(message?.bumpOfId, original)
+        var plain = record
+        plain["kind"] = nil
+        XCTAssertEqual(RemoteMessage(record: plain)?.kind, .text)
+        XCTAssertNil(RemoteMessage(record: plain)?.bumpOfId, "Only a bump points at an original")
+    }
+
+    func testAnUnsentBumpSurvivesARelaunchAsABumpAndOldOutboxFilesStillLoad() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("bump-outbox-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let outbox = ChatOutbox(directory: dir)
+        let original = UUID()
+        let message = RemoteMessage(id: UUID(), squadId: squad, senderId: me, body: "Bumped: gg", sentAt: now, kind: .bump, bumpOfId: original)
+        outbox.add(OutboxItem(message))
+        let loaded = outbox.load(squadId: squad, userId: me)
+        XCTAssertEqual(loaded.first?.message.kind, .bump)
+        XCTAssertEqual(loaded.first?.message.bumpOfId, original)
+        var log = ChatLog()
+        OutboxRestore.apply(loaded, to: &log)
+        XCTAssertEqual(log.entries.first?.kind, .bump)
+        XCTAssertEqual(log.entries.first?.delivery, .failed)
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let oldFile = #"[{"id":"\#(UUID().uuidString)","squadId":"\#(squad.uuidString)","senderId":"\#(me.uuidString)","body":"hi","createdAt":"2026-11-17T21:00:00Z"}]"#
+        let items = try decoder.decode([OutboxItem].self, from: Data(oldFile.utf8))
+        XCTAssertEqual(items.first?.message.kind, .text, "An outbox written before bumps is a plain message")
+    }
+}
+
+/// The live chat service and bumps: one read-only probe for 0032's columns,
+/// reads that select them only once they're known, and no probe when a fresh
+/// service is told they're there.
+final class ChatBumpServerTests: XCTestCase {
+    private let config = BackendConfig(urlText: "https://example.supabase.co", anonKey: "anon-test")
+    private let squad = UUID(uuidString: "00000000-0000-0000-0000-00000000C001")!
+
+    private func query(_ request: URLRequest?) -> String {
+        request?.url?.query?.removingPercentEncoding ?? ""
+    }
+
+    func testTheBumpProbeIsOneReadOnlyGetAndReadsThenSelectTheColumns() async throws {
+        let transport = ScriptedTransport(responses: [(200, Data("[]".utf8)), (200, Data("[]".utf8))])
+        let chat = SupabaseChatService(config: config, accessToken: "access", transport: transport)
+        let first = await chat.bumpsAvailable()
+        let second = await chat.bumpsAvailable()
+        XCTAssertTrue(first)
+        XCTAssertTrue(second)
+        XCTAssertEqual(transport.requests.count, 1, "The probe runs once")
+        XCTAssertEqual(transport.requests.first?.httpMethod, "GET")
+        XCTAssertNil(transport.requests.first?.httpBody)
+        XCTAssertTrue(query(transport.requests.first).contains("select=kind,bump_of_id"))
+        _ = try await chat.history(squadId: squad)
+        XCTAssertTrue(query(transport.requests.last).contains(",kind,bump_of_id"), query(transport.requests.last))
+    }
+
+    func testAServerWithoutTheBumpColumnsKeepsBumpOffAndReadsUnchanged() async throws {
+        let missing = Data(#"{"code":"42703","message":"column sq8_messages.kind does not exist"}"#.utf8)
+        let transport = ScriptedTransport(responses: [(400, missing), (200, Data("[]".utf8))])
+        let chat = SupabaseChatService(config: config, accessToken: "access", transport: transport)
+        let available = await chat.bumpsAvailable()
+        XCTAssertFalse(available)
+        _ = try await chat.history(squadId: squad)
+        XCTAssertFalse(query(transport.requests.last).contains("kind"), query(transport.requests.last))
+    }
+
+    func testAFailedProbeIsNotAYes() async {
+        let transport = ScriptedTransport(responses: [(500, Data(#"{"message":"boom"}"#.utf8))])
+        let chat = SupabaseChatService(config: config, accessToken: "access", transport: transport)
+        let available = await chat.bumpsAvailable()
+        XCTAssertFalse(available)
+    }
+
+    func testKnownBumpsSkipTheProbeOnAFreshService() async throws {
+        let transport = ScriptedTransport(responses: [(200, Data("[]".utf8))])
+        let chat = SupabaseChatService(config: config, accessToken: "access", transport: transport, knownReplies: true, knownBumps: true)
+        let available = await chat.bumpsAvailable()
+        XCTAssertTrue(available)
+        _ = try await chat.history(squadId: squad)
+        XCTAssertEqual(transport.requests.count, 1, "No probe")
+        XCTAssertTrue(query(transport.requests.first).contains("select=id,squad_id,sender_id,body,sent_at,reply_to_id,kind,bump_of_id"), query(transport.requests.first))
+    }
+}
+
+/// The mock server applies 0032's rules the way the SQL guard does, so the
+/// simulator UI tests see the same refusals the live server would give.
+final class ChatBumpMockServerTests: XCTestCase {
+    private let me = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+    private let alex = UUID(uuidString: "00000000-0000-0000-0000-000000000012")!
+    private let squad = ChatSeed.squadId
+    private let start = Date(timeIntervalSince1970: 1_794_949_440)
+
+    @MainActor
+    private func seeded(bumps: Bool = true) -> (MockChatService, [UUID]) {
+        let chat = MockChatService(bumps: bumps)
+        let clock = start
+        chat.now = { clock }
+        let ids = (0..<3).map { _ in UUID() }
+        for (index, id) in ids.enumerated() {
+            chat.seed(RemoteMessage(id: id, squadId: squad, senderId: alex, body: "m\(index)", sentAt: start.addingTimeInterval(Double(index - 10) * 60)))
+        }
+        return (chat, ids)
+    }
+
+    @MainActor
+    private func bump(_ original: UUID?, by sender: UUID, id: UUID = UUID(), squad: UUID? = nil) -> RemoteMessage {
+        RemoteMessage(id: id, squadId: squad ?? self.squad, senderId: sender, body: "Bumped: x", sentAt: Date(timeIntervalSince1970: 0), kind: .bump, bumpOfId: original)
+    }
+
+    @MainActor
+    private func refusal(_ chat: MockChatService, _ message: RemoteMessage) async -> String? {
+        do {
+            _ = try await chat.send(message)
+            return nil
+        } catch BackendFailure.rejected(let text) {
+            return text
+        } catch {
+            return "\(error)"
+        }
+    }
+
+    @MainActor
+    func testABumpIsStoredWithTheServersClockAndARetryIsTheSameRow() async throws {
+        let (chat, ids) = seeded()
+        let first = bump(ids[0], by: me)
+        let receipt = try await chat.send(first)
+        XCTAssertEqual(receipt, .stored)
+        let again = try await chat.send(first)
+        XCTAssertEqual(again, .stored, "A retry of a stored bump is not refused as too soon")
+        let rows = try await chat.history(squadId: squad)
+        let bumps = rows.filter { $0.kind == .bump }
+        XCTAssertEqual(bumps.count, 1)
+        XCTAssertEqual(bumps.first?.sentAt, start, "sent_at is the server's clock, not the client's")
+        XCTAssertEqual(rows.last?.id, first.id, "The bump is the newest message")
+        XCTAssertEqual(rows.first(where: { $0.id == ids[0] })?.sentAt, start.addingTimeInterval(-600), "The original wasn't touched")
+    }
+
+    @MainActor
+    func testTheSameRulesAsTheSQLGuard() async throws {
+        let (chat, ids) = seeded()
+        _ = try await chat.send(bump(ids[0], by: me))
+        let tooSoon = await refusal(chat, bump(ids[1], by: me))
+        XCTAssertEqual(tooSoon, "sq8_bump_user_cooldown")
+        let recently = await refusal(chat, bump(ids[0], by: alex))
+        XCTAssertEqual(recently, "sq8_bump_message_cooldown")
+        let stored = try await chat.history(squadId: squad).first { $0.kind == .bump }
+        let ofBump = await refusal(chat, bump(stored?.id, by: alex))
+        XCTAssertEqual(ofBump, "sq8_bump_of_bump")
+        let missing = await refusal(chat, bump(UUID(), by: alex))
+        XCTAssertEqual(missing, "sq8_bump_original_missing")
+        let none = await refusal(chat, bump(nil, by: alex))
+        XCTAssertEqual(none, "sq8_bump_original_missing")
+        let otherSquad = await refusal(chat, bump(ids[1], by: alex, squad: UUID()))
+        XCTAssertEqual(otherSquad, "sq8_bump_original_missing")
+        // A different message is fine for someone whose minute is free.
+        let ok = await refusal(chat, bump(ids[1], by: alex))
+        XCTAssertNil(ok)
+    }
+
+    @MainActor
+    func testTheLimitsPassWithTime() async throws {
+        let chat = MockChatService()
+        var clock = start
+        chat.now = { clock }
+        let original = UUID()
+        let other = UUID()
+        chat.seed(RemoteMessage(id: original, squadId: squad, senderId: alex, body: "a", sentAt: start.addingTimeInterval(-3600)))
+        chat.seed(RemoteMessage(id: other, squadId: squad, senderId: alex, body: "b", sentAt: start.addingTimeInterval(-3600)))
+        _ = try await chat.send(bump(original, by: me))
+        clock = start.addingTimeInterval(61)
+        let afterMinute = await refusal(chat, bump(other, by: me))
+        XCTAssertNil(afterMinute, "A minute later the same person can bump again")
+        clock = start.addingTimeInterval(200)
+        let stillRecent = await refusal(chat, bump(original, by: alex))
+        XCTAssertEqual(stillRecent, "sq8_bump_message_cooldown")
+        clock = start.addingTimeInterval(601)
+        let afterTen = await refusal(chat, bump(original, by: alex))
+        XCTAssertNil(afterTen, "Ten minutes later the message can be bumped again")
+    }
+
+    @MainActor
+    func testAServerWithoutBumpsRefusesWithTheMissingColumnAndPlainSendsStillWork() async throws {
+        let (chat, ids) = seeded(bumps: false)
+        let available = await chat.bumpsAvailable()
+        XCTAssertFalse(available)
+        let text = await refusal(chat, bump(ids[0], by: me))
+        XCTAssertEqual(text.map { ChatBump.refusal(BackendFailure.rejected($0)) }, .some(.unavailable))
+        let plain = RemoteMessage(id: UUID(), squadId: squad, senderId: me, body: "hi", sentAt: start)
+        let receipt = try await chat.send(plain)
+        XCTAssertEqual(receipt, .stored)
     }
 }

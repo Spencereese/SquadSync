@@ -6,6 +6,15 @@ enum Delivery: Equatable {
     case failed
 }
 
+/// What a row in sq8_messages is (0032 `kind`). Rows from before 0032, and
+/// every row an old build sends, are `.text`.
+enum MessageKind: String, Codable, Equatable {
+    case text
+    /// "Name bumped a message": a new row that points at an earlier one
+    /// (`bump_of_id`) and shows as a card that jumps back to it.
+    case bump
+}
+
 struct ChatEntry: Equatable, Identifiable {
     let id: UUID
     let senderId: UUID
@@ -17,6 +26,11 @@ struct ChatEntry: Equatable, Identifiable {
     /// The server's own `sent_at` text, kept for the older-page cursor. Nil for
     /// local sends until the server's copy arrives.
     var serverStamp: String? = nil
+    /// 0032 `kind`. `.text` unless this row is a bump.
+    var kind: MessageKind = .text
+    /// 0032 `bump_of_id`: the message a bump points at. Nil for a text row, and
+    /// for a bump whose original was deleted after it was bumped.
+    var bumpOfId: UUID? = nil
 }
 
 struct ChatLog: Equatable {
@@ -42,12 +56,12 @@ struct ChatLog: Equatable {
         }.count
     }
 
-    mutating func beginSend(id: UUID, senderId: UUID, body: String, now: Date, replyToId: UUID? = nil) {
+    mutating func beginSend(id: UUID, senderId: UUID, body: String, now: Date, replyToId: UUID? = nil, kind: MessageKind = .text, bumpOfId: UUID? = nil) {
         if let index = entries.firstIndex(where: { $0.id == id }) {
             entries[index].delivery = .sending
             return
         }
-        entries.append(ChatEntry(id: id, senderId: senderId, body: body, sentAt: now, delivery: .sending, replyToId: replyToId))
+        entries.append(ChatEntry(id: id, senderId: senderId, body: body, sentAt: now, delivery: .sending, replyToId: replyToId, kind: kind, bumpOfId: bumpOfId))
     }
 
     mutating func markSent(id: UUID) {
@@ -77,6 +91,13 @@ struct ChatLog: Equatable {
                 updated[at].sentAt = item.sentAt
                 updated[at].delivery = .sent
                 if let reply = item.replyToId { updated[at].replyToId = reply }
+                // A read that didn't select `kind` says .text; it never turns a
+                // bump back into a plain message. The server's bump_of_id wins
+                // (nil once the original is deleted).
+                if item.kind == .bump {
+                    updated[at].kind = .bump
+                    updated[at].bumpOfId = item.bumpOfId
+                }
                 if let stamp = item.serverStamp { updated[at].serverStamp = stamp }
             } else {
                 var stored = item

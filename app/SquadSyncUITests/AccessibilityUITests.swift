@@ -2272,6 +2272,161 @@ final class AccessibilityUITests: XCTestCase {
         XCTAssertLessThanOrEqual(jump.frame.maxX, width + 1)
     }
 
+    // MARK: Bump (0032)
+    //
+    // Simulator only, on the mock server: no live backend. The mock applies the
+    // same rules as 0032's SQL guard (one bump a minute per person, one bump of a
+    // message per 10 minutes, no bump of a bump), with the same error text.
+    // `-mock-bump-seed` adds someone else's bump; `-mock-no-bumps` is a server
+    // without 0032.
+
+    private func bumpCards(in app: XCUIApplication) -> XCUIElementQuery {
+        app.descendants(matching: .any).matching(identifier: "bump-card")
+    }
+
+    private func chatToast(_ text: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "chat-toast")
+            .matching(NSPredicate(format: "label == %@", text)).firstMatch
+    }
+
+    /// Long-press a message's bubble and pick Bump.
+    @discardableResult
+    private func bumpFromLongPress(_ rowIdentifier: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        let target = bubble(rowIdentifier, in: app)
+        guard scrollChat(to: target, in: app, file: file, line: line) else { return false }
+        target.press(forDuration: 1.2)
+        let bump = app.buttons["Bump"]
+        guard bump.waitForExistence(timeout: 5) else {
+            XCTFail("Long-press had no Bump", file: file, line: line)
+            return false
+        }
+        bump.tap()
+        return true
+    }
+
+    func testLongPressBumpPostsACardAsTheNewestMessage() {
+        let app = launchChat("chatPolish")
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        XCTAssertEqual(bumpCards(in: app).count, 0)
+        let question = bubble(Polish.question, in: app)
+        guard scrollChat(to: question, in: app) else { return }
+        let questionLabel = question.label
+        guard bumpFromLongPress(Polish.question, in: app) else { return }
+        let card = bumpCards(in: app).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 5), "No bump card after Bump")
+        XCTAssertTrue(card.label.hasPrefix("You bumped a message. Alex: Who's on tonight?, "), card.label)
+        XCTAssertEqual(bumpCards(in: app).count, 1, "One bump, one card")
+        assertHitTarget(card, "The bump card")
+        // The newest message: the bottom-most message row on screen holds the card.
+        let list = app.scrollViews["message-list"]
+        XCTAssertTrue(waitUntil(timeout: 5) { card.isHittable }, "The list didn't follow the bump to the bottom")
+        let rows = visibleMessageRows(in: app, list: list)
+        guard let last = rows.last else {
+            XCTFail("No message row on screen")
+            return
+        }
+        XCTAssertTrue(last.frame.insetBy(dx: -1, dy: -1).contains(card.frame), "The bump card isn't the newest row: last is \(last.id)")
+        XCTAssertNotEqual(last.id, Polish.reply, "Sam's reply is no longer the newest")
+        // History isn't rewritten: the original reads the same, in the same place.
+        guard scrollChat(to: question, in: app) else { return }
+        XCTAssertEqual(question.label, questionLabel, "Bumping changed the original")
+    }
+
+    func testTappingABumpCardJumpsToTheOriginal() {
+        let app = launchChat("chatPolish")
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        guard bumpFromLongPress(Polish.question, in: app) else { return }
+        let card = bumpCards(in: app).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitUntil(timeout: 5) { card.isHittable })
+        let list = app.scrollViews["message-list"]
+        card.tap()
+        let question = bubble(Polish.question, in: app)
+        XCTAssertTrue(waitUntil(timeout: 10) {
+            question.exists && question.frame.intersects(list.frame) && (question.value as? String) == "Highlighted"
+        }, "The card didn't jump to and outline the original: \(question.exists ? "\(question.frame) value=\(question.value ?? "nil")" : "not loaded")")
+    }
+
+    func testTappingABumpCardPagesBackForAnOldOriginal() {
+        // Alex bumped message 1 of 260, which is outside the first read: the tap
+        // has to page back for it, then scroll to it and outline it.
+        let app = launchChat("chatLongHistory", extra: ["-mock-bump-seed"])
+        let card = bumpCards(in: app).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 15), "The seeded bump card didn't load")
+        XCTAssertTrue(card.label.hasPrefix("Alex bumped a message. Long thread message 1, "), card.label)
+        XCTAssertFalse(element(Long.oldest, in: app).exists, "Message 1 was loaded up front")
+        XCTAssertTrue(waitUntil(timeout: 5) { card.isHittable }, "The card isn't on screen at the bottom")
+        card.tap()
+        let list = app.scrollViews["message-list"]
+        let oldest = bubble(Long.oldest, in: app)
+        XCTAssertTrue(waitUntil(timeout: 20) {
+            oldest.exists && oldest.frame.intersects(list.frame) && (oldest.value as? String) == "Highlighted"
+        }, "The card didn't page back to message 1: \(oldest.exists ? "\(oldest.frame) value=\(oldest.value ?? "nil")" : "not loaded")")
+        XCTAssertFalse(element("chat-older-error", in: app).exists)
+    }
+
+    func testBumpingTwiceInAMinuteSaysWhyAndKeepsOneCard() {
+        let app = launchChat("chatPolish")
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        guard bumpFromLongPress(Polish.question, in: app) else { return }
+        XCTAssertTrue(bumpCards(in: app).firstMatch.waitForExistence(timeout: 5))
+        guard bumpFromLongPress(Polish.reply, in: app) else { return }
+        XCTAssertTrue(chatToast("You just bumped something. Try again in a minute.", in: app).waitForExistence(timeout: 5),
+                      "The one-a-minute limit didn't say why")
+        XCTAssertEqual(bumpCards(in: app).count, 1, "The refused bump left a card")
+        XCTAssertFalse(caption("Not delivered", in: app).exists, "A refusal isn't a failed send")
+    }
+
+    func testBumpingAMessageSomeoneJustBumpedSaysWhy() {
+        let app = launchChat("chatPolish", extra: ["-mock-bump-seed"])
+        let seeded = bumpCards(in: app).firstMatch
+        XCTAssertTrue(seeded.waitForExistence(timeout: 15), "Alex's seeded bump didn't load")
+        XCTAssertTrue(seeded.label.hasPrefix("Alex bumped a message. Alex: Who's on tonight?, "), seeded.label)
+        guard bumpFromLongPress(Polish.question, in: app) else { return }
+        XCTAssertTrue(chatToast("That message was bumped in the last 10 minutes.", in: app).waitForExistence(timeout: 5),
+                      "The 10-minute limit didn't say why")
+        XCTAssertEqual(bumpCards(in: app).count, 1, "Only Alex's card")
+    }
+
+    func testWithoutBumpsOnTheServerLongPressHasNoBump() {
+        let app = launchChat("chatPolish", extra: ["-mock-no-bumps"])
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let target = bubble(Polish.question, in: app)
+        guard scrollChat(to: target, in: app) else { return }
+        target.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Copy"].waitForExistence(timeout: 5), "The menu didn't open")
+        XCTAssertTrue(app.buttons["Reply"].exists, "Replies are unaffected")
+        XCTAssertFalse(app.buttons["Bump"].exists, "Bump showed on a server without 0032")
+        XCTAssertEqual(bumpCards(in: app).count, 0)
+    }
+
+    func testAFailedBumpSaysNotDeliveredThenRetrySendsOneCard() {
+        let app = launchChat("chatPolish", extra: ["-debug-fail-sends", "1"])
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        guard bumpFromLongPress(Polish.question, in: app) else { return }
+        XCTAssertTrue(bumpCards(in: app).firstMatch.waitForExistence(timeout: 5), "No card while sending")
+        XCTAssertTrue(caption("Not delivered", in: app).waitForExistence(timeout: 5), "A failed bump didn't say Not delivered")
+        let retry = app.buttons["retry-send"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        assertHitSize(retry.frame.height, "Retry is too short to hit")
+        retry.tap()
+        XCTAssertTrue(caption("Sent", in: app).waitForExistence(timeout: 5), "The retried bump didn't say Sent")
+        XCTAssertFalse(caption("Not delivered", in: app).exists)
+        XCTAssertEqual(bumpCards(in: app).count, 1, "Retry made a second card")
+    }
+
+    func testABumpCardStaysOnScreenAndHittableAtLargeText() {
+        let app = launchChat("chatPolish", largeText: true, extra: ["-mock-bump-seed"])
+        let card = bumpCards(in: app).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 15))
+        guard scrollChat(to: card, in: app) else { return }
+        let width = app.windows.firstMatch.frame.width
+        XCTAssertGreaterThanOrEqual(card.frame.minX, 0)
+        XCTAssertLessThanOrEqual(card.frame.maxX, width + 1, "The bump card runs off screen at AX5: \(card.frame)")
+        assertHitTarget(card, "The bump card at AX5")
+        XCTAssertTrue(card.isHittable)
+    }
+
     func testReplyBannerStaysHittableAtLargeTextWithTheKeyboard() {
         let app = launchChat("chatPolish", largeText: true)
         XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))

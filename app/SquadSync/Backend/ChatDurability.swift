@@ -741,22 +741,27 @@ struct OutboxItem: Codable, Equatable {
     let body: String
     let createdAt: Date
     let replyToId: UUID?
+    /// 0032. Optional so an outbox file written before bumps still decodes (as text).
+    let kind: MessageKind?
+    let bumpOfId: UUID?
 
-    init(id: UUID, squadId: UUID, senderId: UUID, body: String, createdAt: Date, replyToId: UUID? = nil) {
+    init(id: UUID, squadId: UUID, senderId: UUID, body: String, createdAt: Date, replyToId: UUID? = nil, kind: MessageKind? = nil, bumpOfId: UUID? = nil) {
         self.id = id
         self.squadId = squadId
         self.senderId = senderId
         self.body = body
         self.createdAt = createdAt
         self.replyToId = replyToId
+        self.kind = kind == .bump ? .bump : nil
+        self.bumpOfId = kind == .bump ? bumpOfId : nil
     }
 
     init(_ message: RemoteMessage) {
-        self.init(id: message.id, squadId: message.squadId, senderId: message.senderId, body: message.body, createdAt: message.sentAt, replyToId: message.replyToId)
+        self.init(id: message.id, squadId: message.squadId, senderId: message.senderId, body: message.body, createdAt: message.sentAt, replyToId: message.replyToId, kind: message.kind, bumpOfId: message.bumpOfId)
     }
 
     var message: RemoteMessage {
-        RemoteMessage(id: id, squadId: squadId, senderId: senderId, body: body, sentAt: createdAt, replyToId: replyToId)
+        RemoteMessage(id: id, squadId: squadId, senderId: senderId, body: body, sentAt: createdAt, replyToId: replyToId, kind: kind ?? .text, bumpOfId: bumpOfId)
     }
 }
 
@@ -862,7 +867,9 @@ enum OutboxRestore {
                     body: item.body,
                     sentAt: item.createdAt,
                     delivery: .failed,
-                    replyToId: item.replyToId
+                    replyToId: item.replyToId,
+                    kind: item.kind ?? .text,
+                    bumpOfId: item.bumpOfId
                 ))
             }
         }
@@ -881,6 +888,22 @@ enum ChatLongSeed {
     }
 
     static func body(_ index: Int) -> String { "Long thread message \(index + 1)" }
+
+    /// `-mock-bump-seed`: Alex's bump of message 1, the newest row. Message 1 is
+    /// outside the first read, so tapping the card has to page back for it.
+    static let bumpId = UUID(uuidString: "00000000-0000-4000-8000-00000000B0B0")!
+
+    static func bump(squadId: UUID, now: Date) -> RemoteMessage {
+        RemoteMessage(
+            id: bumpId,
+            squadId: squadId,
+            senderId: SpotSeed.alex,
+            body: ChatBump.body(original: body(0)),
+            sentAt: now,
+            kind: .bump,
+            bumpOfId: id(0)
+        )
+    }
 
     static func messages(viewerId: UUID, squadId: UUID, now: Date) -> [RemoteMessage] {
         (0..<count).map { index in

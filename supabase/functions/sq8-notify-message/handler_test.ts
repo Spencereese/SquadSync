@@ -444,3 +444,90 @@ Deno.test("mixed results: one sent, one refused, one unreachable, one FCM refusa
   ]);
   assertEquals(lines.length, 3);
 });
+
+const bumpId = "00000000-0000-0000-0000-00000000c001";
+const bumpRecord = {
+  id: bumpId,
+  squad_id: squad,
+  sender_id: sender,
+  kind: "bump",
+  bump_of_id: "00000000-0000-0000-0000-00000000a001",
+};
+
+function bumpRespond(context: unknown, contextStatus = 200) {
+  return (call: Call): Response => {
+    if (call.url.endsWith("/rpc/sq8_bump_push_context")) return json(context, contextStatus);
+    return standardRespond([
+      { token: "ios-token", platform: "ios" },
+      { token: "android-token", platform: "android" },
+    ], [])(call);
+  };
+}
+
+Deno.test("a bump asks the squad's targets, then the bump context, and says who bumped", async () => {
+  const { status, result, calls } = await run(
+    { type: "INSERT", table: "sq8_messages", schema: "public", record: bumpRecord },
+    bumpRespond([{ kind: "bump", bumper_name: "Alex", original_body: "Who's on tonight?" }]),
+  );
+  assertEquals(status, 200);
+  assertEquals(result.sent, 2);
+  const rpcs = calls.filter((call) => call.url.includes("/rest/v1/rpc/"));
+  assertEquals(rpcs.map((call) => call.url.split("/rpc/")[1]), ["sq8_message_push_targets", "sq8_bump_push_context"]);
+  assertEquals(rpcs[0].body, { squad, sender }, "everyone else in the squad, as for a message");
+  assertEquals(rpcs[1].body, { message: bumpId });
+  const apns = calls.find((call) => call.url.includes("/3/device/"))!;
+  assertEquals(apns.body, {
+    aps: {
+      alert: { title: "SquadSync", body: "Alex bumped a message: Who's on tonight?" },
+      "thread-id": `squad:${squad}`,
+      sound: "default",
+    },
+    type: "squad_message",
+    squad_id: squad,
+    message_id: bumpId,
+  });
+  const fcm = calls.find((call) => call.url.includes("fcm.googleapis.com"))!;
+  const message = (fcm.body as { message: Record<string, unknown> }).message;
+  assertEquals(message.notification, { title: "SquadSync", body: "Alex bumped a message: Who's on tonight?" });
+  assertEquals(message.data, { type: "squad_message", squad_id: squad, message_id: bumpId });
+});
+
+Deno.test("a bump still pushes, plainly, when the context read fails", async () => {
+  const { status, result, calls } = await run(
+    { type: "INSERT", table: "sq8_messages", schema: "public", record: bumpRecord },
+    bumpRespond({ message: "boom" }, 500),
+  );
+  assertEquals(status, 200);
+  assertEquals(result.sent, 2);
+  const apns = calls.find((call) => call.url.includes("/3/device/"))!;
+  assertEquals(
+    ((apns.body as { aps: { alert: { body: string } } }).aps.alert.body),
+    "Someone bumped a message",
+  );
+});
+
+Deno.test("a bump with nobody to notify skips the context read", async () => {
+  const { status, result, calls } = await run(
+    { type: "INSERT", table: "sq8_messages", schema: "public", record: bumpRecord },
+    standardRespond([], []),
+  );
+  assertEquals(status, 200);
+  assertEquals(result.sent, 0);
+  assertEquals(calls.map((call) => call.url.split("/rpc/")[1]).filter(Boolean), ["sq8_message_push_targets"]);
+});
+
+Deno.test("a text record with the new kind field keeps the old banner", async () => {
+  const { calls } = await run(
+    {
+      type: "INSERT",
+      table: "sq8_messages",
+      schema: "public",
+      record: { id: "00000000-0000-0000-0000-00000000a001", squad_id: squad, sender_id: sender, kind: "text", bump_of_id: null },
+    },
+    standardRespond([{ token: "ios-token", platform: "ios" }], []),
+  );
+  const rpcs = calls.filter((call) => call.url.includes("/rest/v1/rpc/"));
+  assertEquals(rpcs.map((call) => call.url.split("/rpc/")[1]), ["sq8_message_push_targets"]);
+  const apns = calls.find((call) => call.url.includes("/3/device/"))!;
+  assertEquals((apns.body as { aps: { alert: unknown } }).aps.alert, { title: "SquadSync", body: "New message" });
+});

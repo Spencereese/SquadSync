@@ -158,6 +158,104 @@ final class ChatModelTests: XCTestCase {
         XCTAssertEqual(fire?.count, 2)
         XCTAssertEqual(fire?.mine, true)
     }
+
+    // MARK: Bump (0032)
+
+    func testBumpPutsACardAtTheBottomAndLeavesTheOriginalAlone() async throws {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        XCTAssertTrue(model.chatCaps.bumps, "The mock server has 0032")
+        let original = try XCTUnwrap(model.log.entries.first { $0.id == ChatPolishSeed.question })
+        await model.bump(ChatPolishSeed.question)
+        let card = try XCTUnwrap(model.log.ordered.last)
+        XCTAssertEqual(card.kind, .bump)
+        XCTAssertEqual(card.bumpOfId, ChatPolishSeed.question)
+        XCTAssertEqual(card.delivery, .sent)
+        XCTAssertEqual(card.body, "Bumped: Who's on tonight?")
+        XCTAssertEqual(model.followSend, card.id, "Your own bump follows to the bottom like a send")
+        XCTAssertEqual(model.chatToast, "")
+        let after = try XCTUnwrap(model.log.entries.first { $0.id == ChatPolishSeed.question })
+        XCTAssertEqual(after, original, "Bumping never rewrites the original")
+        XCTAssertNil(model.unreadMarker.anchor, "A bump clears the divider like a send")
+    }
+
+    func testASecondBumpInsideAMinuteIsTakenBackAndSaysWhy() async {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        await model.bump(ChatPolishSeed.question)
+        await model.bump(ChatPolishSeed.reply)
+        XCTAssertEqual(model.log.entries.filter { $0.kind == .bump }.count, 1, "The refused bump left no card")
+        XCTAssertEqual(model.chatToast, ChatBump.Refusal.tooSoon.text)
+        XCTAssertFalse(model.log.entries.contains { $0.delivery == .failed }, "A refusal isn't Not delivered")
+    }
+
+    func testBumpingAMessageSomeoneJustBumpedSaysSo() async throws {
+        let model = model(.chatPolish)
+        let mock = try XCTUnwrap(model.mockChatService)
+        mock.seed(ChatPolishSeed.bump(squadId: ChatSeed.squadId, now: Date()))
+        await model.reloadChat()
+        await model.bump(ChatPolishSeed.question)
+        XCTAssertEqual(model.log.entries.filter { $0.kind == .bump }.count, 1, "Only Alex's bump")
+        XCTAssertEqual(model.chatToast, ChatBump.Refusal.recentlyBumped.text)
+    }
+
+    func testWithoutBumpsOnTheServerBumpSaysSoAndSendsNothing() async throws {
+        let model = model(.chatPolish)
+        let mock = try XCTUnwrap(model.mockChatService)
+        mock.bumps = false
+        await model.reloadChat()
+        XCTAssertFalse(model.chatCaps.bumps)
+        await model.bump(ChatPolishSeed.question)
+        XCTAssertEqual(model.chatToast, ChatCapabilities.bumpsUnavailable)
+        XCTAssertFalse(model.log.entries.contains { $0.kind == .bump })
+        let stored = try await mock.history(squadId: ChatSeed.squadId)
+        XCTAssertFalse(stored.contains { $0.kind == .bump }, "Nothing was sent")
+    }
+
+    func testABumpRefusedForAMissingColumnTurnsBumpOff() async throws {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        XCTAssertTrue(model.chatCaps.bumps)
+        // The server lost 0032 after the probe (or the probe was stale).
+        let mock = try XCTUnwrap(model.mockChatService)
+        mock.bumps = false
+        await model.bump(ChatPolishSeed.question)
+        XCTAssertFalse(model.chatCaps.bumps, "Bump hides itself")
+        XCTAssertEqual(model.chatToast, ChatCapabilities.bumpsUnavailable)
+        XCTAssertFalse(model.log.entries.contains { $0.kind == .bump })
+    }
+
+    func testTappingABumpCardJumpsToTheOriginalAndOutlinesIt() async {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        await model.openBumped(ChatPolishSeed.question)
+        XCTAssertEqual(model.followSend, ChatPolishSeed.question)
+        XCTAssertEqual(model.highlightedMessage, ChatPolishSeed.question)
+        XCTAssertEqual(model.highlightSerial, 1)
+        await model.openBumped(ChatPolishSeed.question)
+        XCTAssertEqual(model.highlightSerial, 2, "A second tap jumps again")
+    }
+
+    func testTappingABumpCardPagesBackForAnOldOriginal() async throws {
+        let model = model(.chatLongHistory)
+        await model.reloadChat()
+        XCTAssertFalse(model.log.entries.contains { $0.id == ChatLongSeed.id(0) }, "Message 1 starts outside the first read")
+        await model.openBumped(ChatLongSeed.id(0))
+        XCTAssertTrue(model.log.entries.contains { $0.id == ChatLongSeed.id(0) })
+        XCTAssertEqual(model.followSend, ChatLongSeed.id(0))
+        XCTAssertEqual(model.highlightedMessage, ChatLongSeed.id(0))
+        XCTAssertEqual(model.chatToast, "")
+        let reads = try XCTUnwrap(model.mockChatService).olderReads
+        XCTAssertGreaterThan(reads, 0)
+    }
+
+    func testACardWhoseOriginalWasDeletedSaysSo() async {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        await model.openBumped(nil)
+        XCTAssertEqual(model.chatToast, ChatBumpCard.deleted)
+        XCTAssertNil(model.highlightedMessage)
+    }
 }
 
 /// Which observed properties were written. onChange runs synchronously on the

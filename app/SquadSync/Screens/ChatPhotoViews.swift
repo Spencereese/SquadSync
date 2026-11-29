@@ -360,6 +360,13 @@ struct ChatPhotoViewer: View {
                 Spacer()
             }
         }
+        .contentShape(Rectangle())
+        // Swipe down (or up) to close. On the whole viewer, not on the photo the
+        // drag moves, and measured in global space: measured on the moving view, the
+        // offset fed back into the translation, so a drag only ever read about half
+        // its length and a short swipe never closed. Off while zoomed (the photo pans
+        // instead); `.subviews` keeps pinch, pan, double tap and paging working.
+        .simultaneousGesture(dismissGesture, including: zoomed ? .subviews : .all)
         .statusBarHidden()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("photo-viewer")
@@ -408,23 +415,6 @@ struct ChatPhotoViewer: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
-        // Swipe down to close, only while not zoomed (a zoomed photo pans instead).
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 24)
-                .onChanged { value in
-                    guard !zoomed, abs(value.translation.height) > abs(value.translation.width) else { return }
-                    dismissDrag = value.translation.height
-                }
-                .onEnded { value in
-                    guard !zoomed else { return }
-                    let vertical = abs(value.translation.height) > abs(value.translation.width)
-                    if vertical, abs(value.translation.height) > 120 || abs(value.predictedEndTranslation.height) > 300 {
-                        onClose()
-                    } else {
-                        withAnimation(.spring(duration: 0.25)) { dismissDrag = 0 }
-                    }
-                }
-        )
         .task(id: "\(path)#\(failed.contains(path))") {
             guard images[path] == nil, !failed.contains(path) else { return }
             do {
@@ -435,6 +425,28 @@ struct ChatPhotoViewer: View {
                 if !Task.isCancelled { failed.insert(path) }
             }
         }
+    }
+
+    private var dismissGesture: some Gesture {
+        DragGesture(minimumDistance: 24, coordinateSpace: .global)
+            .onChanged { value in
+                guard !zoomed, ChatPhotoDismiss.isVertical(dx: value.translation.width, dy: value.translation.height) else { return }
+                dismissDrag = value.translation.height
+            }
+            .onEnded { value in
+                let close = ChatPhotoDismiss.shouldDismiss(
+                    zoomed: zoomed,
+                    dx: value.translation.width,
+                    dy: value.translation.height,
+                    predictedDy: value.predictedEndTranslation.height,
+                    velocityDy: value.velocity.height
+                )
+                if close {
+                    onClose()
+                } else {
+                    withAnimation(.spring(duration: 0.25)) { dismissDrag = 0 }
+                }
+            }
     }
 
     private var topBar: some View {

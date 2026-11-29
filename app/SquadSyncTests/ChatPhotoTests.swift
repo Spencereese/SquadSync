@@ -525,3 +525,60 @@ final class ChatPhotoMockServerTests: XCTestCase {
         } catch {}
     }
 }
+
+/// Swipe-to-close and the message status line (Foundation only).
+final class ChatPhotoViewerRulesTests: XCTestCase {
+    func testAShortFastSwipeDownCloses() {
+        // An XCUI swipe or a quick flick: under 120 pt, but fast or coasting far.
+        XCTAssertTrue(ChatPhotoDismiss.shouldDismiss(zoomed: false, dx: 4, dy: 80, predictedDy: 420, velocityDy: 1500))
+        XCTAssertTrue(ChatPhotoDismiss.shouldDismiss(zoomed: false, dx: 0, dy: 60, predictedDy: 100, velocityDy: 900))
+    }
+
+    func testALongSlowDragCloses() {
+        XCTAssertTrue(ChatPhotoDismiss.shouldDismiss(zoomed: false, dx: 10, dy: 130, predictedDy: 130, velocityDy: 0))
+        XCTAssertTrue(ChatPhotoDismiss.shouldDismiss(zoomed: false, dx: 10, dy: -130, predictedDy: -130, velocityDy: 0), "Up closes too, like Photos")
+    }
+
+    func testASmallDragSpringsBack() {
+        XCTAssertFalse(ChatPhotoDismiss.shouldDismiss(zoomed: false, dx: 0, dy: 50, predictedDy: 80, velocityDy: 200))
+        XCTAssertFalse(ChatPhotoDismiss.shouldDismiss(zoomed: false, dx: 0, dy: 10, predictedDy: 50, velocityDy: 2000), "A twitch isn't a flick")
+    }
+
+    func testASidewaysSwipeIsPagingNotClosing() {
+        XCTAssertFalse(ChatPhotoDismiss.shouldDismiss(zoomed: false, dx: 200, dy: 130, predictedDy: 400, velocityDy: 1500))
+        XCTAssertFalse(ChatPhotoDismiss.isVertical(dx: 50, dy: 50))
+        XCTAssertTrue(ChatPhotoDismiss.isVertical(dx: 10, dy: 50))
+    }
+
+    func testWhileZoomedADragPansInstead() {
+        XCTAssertFalse(ChatPhotoDismiss.shouldDismiss(zoomed: true, dx: 0, dy: 300, predictedDy: 600, velocityDy: 3000))
+    }
+
+    func testUploadingShowsProgressInsteadOfTheCaption() {
+        var upload = ChatPhotoUpload(phase: .uploading, total: 3)
+        upload.markStored(0)
+        let line = ChatStatusLine.make(kind: .photo, delivery: .sending, upload: upload, caption: "Sending…")
+        XCTAssertEqual(line, ChatStatusLine(text: ChatPhotoCopy.uploading(done: 1, total: 3), role: .upload, value: "33%"))
+        XCTAssertEqual(line?.identifier, "photo-upload-progress")
+        upload.phase = .finishing
+        XCTAssertEqual(ChatStatusLine.make(kind: .photo, delivery: .sending, upload: upload, caption: "Sending…")?.text, "Sending…")
+        XCTAssertEqual(ChatStatusLine.make(kind: .photo, delivery: .sending, upload: upload, caption: "Sending…")?.value, "100%")
+    }
+
+    func testOnceSentOnlyTheCaptionShowsEvenWithAStaleUpload() {
+        let stale = ChatPhotoUpload(phase: .finishing, total: 2, stored: [0, 1])
+        let sent = ChatStatusLine.make(kind: .photo, delivery: .sent, upload: stale, caption: "Sent")
+        XCTAssertEqual(sent, ChatStatusLine(text: "Sent", role: .delivery, value: ""))
+        XCTAssertEqual(sent?.identifier, "delivery-caption")
+        XCTAssertNil(ChatStatusLine.make(kind: .photo, delivery: .sent, upload: stale, caption: nil), "Not the latest: no line at all")
+        let failed = ChatPhotoUpload(phase: .failed, total: 2, stored: [0])
+        XCTAssertEqual(ChatStatusLine.make(kind: .photo, delivery: .failed, upload: failed, caption: "Not delivered")?.role, .delivery)
+        XCTAssertEqual(ChatStatusLine.make(kind: .text, delivery: .sending, upload: nil, caption: "Sending…")?.text, "Sending…")
+    }
+
+    func testUploadsForSentMessagesAreDropped() {
+        let a = UUID(), b = UUID(), c = UUID()
+        let states: [UUID: Delivery] = [a: .sent, b: .sending, c: .failed]
+        XCTAssertEqual(ChatPhotoUpload.finished([a, b, c, UUID()], delivery: { states[$0] }), [a])
+    }
+}

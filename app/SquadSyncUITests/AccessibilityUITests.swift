@@ -2587,6 +2587,8 @@ final class AccessibilityUITests: XCTestCase {
         XCTAssertEqual(image.value as? String, "Zoom 100%")
         image.pinch(withScale: 2.5, velocity: 2)
         XCTAssertTrue(waitUntil(timeout: 5) { (image.value as? String) != "Zoom 100%" }, "Pinch didn't zoom: \(image.value ?? "nil")")
+        // Back to 100% first: like Photos, a zoomed photo pans on a drag, and only
+        // an unzoomed one closes on swipe down.
         image.doubleTap()
         XCTAssertTrue(waitUntil(timeout: 5) { (image.value as? String) == "Zoom 100%" }, "Double tap didn't zoom back out")
         for id in ["photo-viewer-close", "photo-viewer-share", "photo-viewer-save"] {

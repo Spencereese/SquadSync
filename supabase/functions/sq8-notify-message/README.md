@@ -48,6 +48,10 @@ If FCM answers `UNREGISTERED` or `INVALID_ARGUMENT`, the function calls `sq8_dro
 
 The `x-sq8-webhook-secret` header is checked first. A request without the right value (or any request while `SQ8_PUSH_WEBHOOK_SECRET` is unset) gets a 401 `unauthorized` and nothing else: no secret names, no body read. After that, the webhook secret, `SUPABASE_URL`, and `SUPABASE_SERVICE_ROLE_KEY` are required. If both the FCM service account and the APNs key are missing, the function returns `notifications off` and sends nothing. If only one sender is configured, the other platform is counted as `skipped`.
 
+### Response and refused sends
+
+The response is `{ ok, sent, dropped, skipped, failed, failures, apns }`. `dropped` is a dead token removed: APNs 410 (`Unregistered`), or FCM `UNREGISTERED` / `INVALID_ARGUMENT`. That cleanup is unchanged. Any other refusal is counted in `failed`, and `failures` lists up to 20 of them as `{ platform, status, reason, token }`, for example `{ "platform": "ios", "status": 400, "reason": "BadDeviceToken", "token": "…7e8f9f" }`. A send with no HTTP answer at all is status `0` with reason `network: <error name>`. Each one is also logged with `console.warn` (`sq8-notify-message push failed platform=… status=… reason=… token=…`), visible in the function's logs. The token is only ever its last six characters, in the log and in the response. A refused token is not dropped: a `BadDeviceToken` can also mean a sandbox token sent to production (or the reverse), so `APNS_SANDBOX` is the first thing to check.
+
 ## Secrets Spencer provides
 
 Set these as Supabase function secrets. Do not commit them and do not paste them into the repo.

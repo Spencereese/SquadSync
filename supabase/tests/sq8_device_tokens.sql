@@ -198,3 +198,39 @@ begin
     raise exception 'service drop left the owner token';
   end if;
 end $$;
+
+-- Saving the same token again moves updated_at (the app re-registers its saved
+-- token once per launch). The register RPC's upsert sets updated_at = now();
+-- no trigger or new migration is needed for that.
+select set_config(
+  'request.jwt.claim.sub',
+  'c5000000-0000-4000-8000-000000000002',
+  false
+);
+set role authenticated;
+select public.sq8_register_device_token('mate-again', 'ios');
+reset role;
+update public.sq8_device_tokens
+  set updated_at = timestamptz '2026-01-01 00:00:00+00'
+  where token = 'mate-again';
+set role authenticated;
+select public.sq8_register_device_token('mate-again', 'ios');
+
+do $$
+declare
+  n integer;
+  stamp timestamptz;
+begin
+  select count(*), max(updated_at) into n, stamp
+  from public.sq8_device_tokens
+  where token = 'mate-again';
+  if n <> 1 then
+    raise exception 're-register made % rows, expected one', n;
+  end if;
+  if stamp <= timestamptz '2026-01-01 00:00:00+00' then
+    raise exception 're-register did not move updated_at (still %)', stamp;
+  end if;
+end $$;
+
+select public.sq8_unregister_device_token('mate-again');
+reset role;

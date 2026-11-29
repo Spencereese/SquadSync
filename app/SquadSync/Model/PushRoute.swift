@@ -181,11 +181,15 @@ enum TokenRotation {
         case unregister(String)
     }
 
-    static func onToken(_ token: String, previous: String?) -> Action {
+    /// `confirmedThisLaunch` is false until the register RPC has accepted this token
+    /// since the app started. An unconfirmed token that matches the saved one is
+    /// registered again (once per launch), so the server row's `updated_at` moves
+    /// and a row the server lost comes back. The RPC is an idempotent upsert.
+    static func onToken(_ token: String, previous: String?, confirmedThisLaunch: Bool = true) -> Action {
         let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .none }
         guard let previous, !previous.isEmpty else { return .register(trimmed) }
-        if previous == trimmed { return .none }
+        if previous == trimmed { return confirmedThisLaunch ? .none : .register(trimmed) }
         return .replace(old: previous, new: trimmed)
     }
 

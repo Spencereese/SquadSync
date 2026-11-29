@@ -323,6 +323,8 @@ extension RemoteMessage {
               let stamp = record["sent_at"] as? String,
               let sentAt = BackendJSON.parse(stamp) else { return nil }
         let reply = (record["reply_to_id"] as? String).flatMap(UUID.init(uuidString:))
-        self.init(id: id, squadId: squadId, senderId: senderId, body: body, sentAt: sentAt, replyToId: reply)
+        let kind = (record["kind"] as? String).flatMap(MessageKind.init(rawValue:)) ?? .text
+        let bumpOf = (record["bump_of_id"] as? String).flatMap(UUID.init(uuidString:))
+        self.init(id: id, squadId: squadId, senderId: senderId, body: body, sentAt: sentAt, replyToId: reply, kind: kind, bumpOfId: kind == .bump ? bumpOf : nil)
     }
 }

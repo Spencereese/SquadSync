@@ -2,6 +2,9 @@
 // path below is not deployed, and needs 0026 plus its own webhook (README.md).
 // The Game on path (a sq8_spot_calls INSERT with kind = 'game_on') is not
 // deployed either, and needs 0028 plus its own webhook (README.md).
+// The bump path (a sq8_messages record with kind = 'bump') is not deployed, and
+// needs 0032 plus 0033 (which adds kind to that webhook's record). Without
+// `kind` in the record a message keeps the plain "New message" banner.
 // A new sq8_messages row notifies the other current members of that squad.
 // Recipients come from sq8.message_push_targets, which drops the sender.
 // A new sq8_thread_messages row (a side-thread reply, its own webhook) notifies
@@ -41,6 +44,13 @@ import {
   threadApnsHeaders,
   threadBanner,
 } from "./thread.ts";
+import {
+  type BumpContext,
+  buildBumpApnsPayload,
+  buildBumpFcmMessage,
+  bumpBanner,
+  readBumpRecord,
+} from "./bump.ts";
 import {
   type GameOnContext,
   buildGameOnApnsPayload,
@@ -312,18 +322,40 @@ Deno.serve(async (request) => {
       );
     }
     rows = await targets.json() as Array<{ token: string; platform: string }>;
-    content = {
-      apns: () => buildApnsPayload({
-        squadId: record.squad_id!,
-        messageId: record.id!,
-      }),
-      apnsHeaders: {},
-      fcm: (token) => buildSquadMessage({
-        token,
-        squadId: record.squad_id!,
-        messageId: record.id!,
-      }),
-    };
+    const bump = readBumpRecord((payload as { record?: unknown }).record);
+    if (bump) {
+      // A bump (0032, with 0033's kind in the record): same people, its own banner.
+      let context: BumpContext | null = null;
+      if (rows.length > 0) {
+        // The banner still goes out (with plain wording) if this read fails.
+        const lookup = await rpc(url, key, "sq8_bump_push_context", { message: bump.id });
+        if (lookup.ok) {
+          const found = await lookup.json().catch(() => []) as BumpContext[];
+          context = found[0] ?? null;
+        } else {
+          await lookup.body?.cancel();
+        }
+      }
+      const banner = bumpBanner(context);
+      content = {
+        apns: () => buildBumpApnsPayload(bump, banner),
+        apnsHeaders: {},
+        fcm: (token) => buildBumpFcmMessage({ token, record: bump, banner }),
+      };
+    } else {
+      content = {
+        apns: () => buildApnsPayload({
+          squadId: record.squad_id!,
+          messageId: record.id!,
+        }),
+        apnsHeaders: {},
+        fcm: (token) => buildSquadMessage({
+          token,
+          squadId: record.squad_id!,
+          messageId: record.id!,
+        }),
+      };
+    }
   }
 
   const bearer = account ? await accessToken(account) : null;

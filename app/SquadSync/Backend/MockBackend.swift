@@ -254,13 +254,52 @@ final class MockChatService: ChatService {
     /// Mock of a slow history read, so the loading row can be seen.
     var historyDelay: TimeInterval
 
-    init(replies: Bool = true, historyDown: Bool = false, historyDelay: TimeInterval = 0) {
+    /// Mock of a server without 0032 (`kind`, `bump_of_id`, the bump guard).
+    var bumps: Bool
+    /// The mock server's clock, for the bump limits and a bump's sent_at.
+    var now: () -> Date = { Date() }
+
+    init(replies: Bool = true, historyDown: Bool = false, historyDelay: TimeInterval = 0, bumps: Bool = true) {
         self.replies = replies
         self.historyDown = historyDown
         self.historyDelay = historyDelay
+        self.bumps = bumps
     }
 
     func repliesAvailable() async -> Bool { replies }
+
+    func bumpsAvailable() async -> Bool { bumps }
+
+    /// 0032's guard, the same rules in the same order, with the same error text.
+    /// Returns the row as the server would store it (sent_at is the server's clock).
+    private func guardBump(_ message: RemoteMessage) throws -> RemoteMessage {
+        guard message.kind == .bump else {
+            if message.bumpOfId != nil {
+                throw BackendFailure.rejected("new row for relation \"sq8_messages\" violates check constraint \"sq8_messages_bump_shape\"")
+            }
+            return message
+        }
+        guard bumps else {
+            throw BackendFailure.rejected("Could not find the 'bump_of_id' column of 'sq8_messages' in the schema cache")
+        }
+        guard let originalId = message.bumpOfId,
+              let original = stored.first(where: { $0.id == originalId }),
+              original.squadId == message.squadId else {
+            throw BackendFailure.rejected("sq8_bump_original_missing")
+        }
+        if original.kind == .bump { throw BackendFailure.rejected("sq8_bump_of_bump") }
+        let clock = now()
+        let bumpsSoFar = stored.filter { $0.kind == .bump }
+        if bumpsSoFar.contains(where: { $0.senderId == message.senderId && $0.sentAt > clock.addingTimeInterval(-60) }) {
+            throw BackendFailure.rejected("sq8_bump_user_cooldown")
+        }
+        if bumpsSoFar.contains(where: { $0.bumpOfId == originalId && $0.sentAt > clock.addingTimeInterval(-600) }) {
+            throw BackendFailure.rejected("sq8_bump_message_cooldown")
+        }
+        var row = message
+        row.sentAt = clock
+        return row
+    }
 
     func seedRead(userId: UUID, at date: Date) {
         reads[userId] = date
@@ -353,7 +392,7 @@ final class MockChatService: ChatService {
         if message.replyToId != nil, !replies {
             throw BackendFailure.rejected("Could not find the 'reply_to_id' column of 'sq8_messages'")
         }
-        stored.append(message)
+        stored.append(try guardBump(message))
         return .stored
     }
 
@@ -599,6 +638,21 @@ enum ChatPolishSeed {
     static let firstUnread = id(0x25)
     /// Sam's reply, the latest message.
     static let reply = id(0x26)
+    /// `-mock-bump-seed`: Alex bumped "Who's on tonight?" a minute ago, so that
+    /// message can't be bumped again for 10 minutes.
+    static let bumpOfQuestion = id(0x40)
+
+    static func bump(squadId: UUID, now: Date) -> RemoteMessage {
+        RemoteMessage(
+            id: bumpOfQuestion,
+            squadId: squadId,
+            senderId: SpotSeed.alex,
+            body: ChatBump.body(original: "Who's on tonight?"),
+            sentAt: now.addingTimeInterval(-60),
+            kind: .bump,
+            bumpOfId: question
+        )
+    }
     static let warmUps = 10
 
     struct Thread {

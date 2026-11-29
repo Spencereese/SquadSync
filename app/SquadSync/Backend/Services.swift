@@ -249,14 +249,20 @@ struct RemoteMessage: Equatable, Identifiable, Codable {
     /// milliseconds, so the paging cursor uses this instead. Never encoded, and not
     /// part of equality: a row is the same message whichever way it arrived.
     var sentAtStamp: String? = nil
+    /// 0032 `kind`. Encoded only for a bump, so a plain send never names the column
+    /// and keeps working on a server without 0032.
+    var kind: MessageKind = .text
+    /// 0032 `bump_of_id`. Encoded only for a bump.
+    var bumpOfId: UUID? = nil
 
     func entry() -> ChatEntry {
-        ChatEntry(id: id, senderId: senderId, body: body, sentAt: sentAt, delivery: .sent, replyToId: replyToId, serverStamp: sentAtStamp)
+        ChatEntry(id: id, senderId: senderId, body: body, sentAt: sentAt, delivery: .sent, replyToId: replyToId, serverStamp: sentAtStamp, kind: kind, bumpOfId: bumpOfId)
     }
 
     static func == (lhs: RemoteMessage, rhs: RemoteMessage) -> Bool {
         lhs.id == rhs.id && lhs.squadId == rhs.squadId && lhs.senderId == rhs.senderId
             && lhs.body == rhs.body && lhs.sentAt == rhs.sentAt && lhs.replyToId == rhs.replyToId
+            && lhs.kind == rhs.kind && lhs.bumpOfId == rhs.bumpOfId
     }
 
     enum CodingKeys: String, CodingKey {
@@ -266,6 +272,8 @@ struct RemoteMessage: Equatable, Identifiable, Codable {
         case body
         case sentAt = "sent_at"
         case replyToId = "reply_to_id"
+        case kind
+        case bumpOfId = "bump_of_id"
     }
 }
 
@@ -279,6 +287,9 @@ extension RemoteMessage {
         body = try container.decode(String.self, forKey: .body)
         sentAt = try container.decode(Date.self, forKey: .sentAt)
         replyToId = try container.decodeIfPresent(UUID.self, forKey: .replyToId)
+        // An unknown kind (a newer server) reads as text: its body is still the message.
+        kind = (try? container.decodeIfPresent(String.self, forKey: .kind)).flatMap { $0.flatMap(MessageKind.init(rawValue:)) } ?? .text
+        bumpOfId = try container.decodeIfPresent(UUID.self, forKey: .bumpOfId)
         // The same field again as text, when the decoder's dates are strings.
         sentAtStamp = try? container.decode(String.self, forKey: .sentAt)
     }
@@ -291,6 +302,10 @@ extension RemoteMessage {
         try container.encode(body, forKey: .body)
         try container.encode(sentAt, forKey: .sentAt)
         try container.encodeIfPresent(replyToId, forKey: .replyToId)
+        if kind == .bump {
+            try container.encode(kind, forKey: .kind)
+            try container.encodeIfPresent(bumpOfId, forKey: .bumpOfId)
+        }
     }
 }
 
@@ -403,4 +418,7 @@ protocol ChatService: AnyObject {
     func ownReadAt(squadId: UUID, userId: UUID) async throws -> Date?
     /// Read-only probe for 0014's `reply_to_id`. False when the column is missing or the probe fails.
     func repliesAvailable() async -> Bool
+    /// Read-only probe for 0032's `kind` and `bump_of_id`. False when either is
+    /// missing or the probe fails, so Bump stays hidden.
+    func bumpsAvailable() async -> Bool
 }

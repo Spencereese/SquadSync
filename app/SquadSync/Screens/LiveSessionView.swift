@@ -71,6 +71,13 @@ final class LiveSessionModel {
     var chatCaps = ChatCapabilities.unknown
     /// The message the composer is replying to.
     var replyingTo: UUID?
+    /// The original a bump card just jumped to. Its bubble is outlined (and its
+    /// accessibility value says Highlighted) for a few seconds, then it clears.
+    var highlightedMessage: UUID?
+    /// Bumped on every jump from a bump card, so the list scrolls to the original
+    /// even when it's the same one as last time.
+    private(set) var highlightSerial = 0
+    @ObservationIgnored private var highlightTask: Task<Void, Never>?
     /// A short confirmation, like "Copied".
     var chatToast = ""
     /// Copies text to the clipboard. Tests swap it out.
@@ -312,7 +319,9 @@ final class LiveSessionModel {
             let chat = MockChatService(
                 replies: scenario != .chatNoReplies,
                 historyDown: scenario == .chatHistoryFailed,
-                historyDelay: scenario == .chatHistorySlow ? 3 : 0
+                historyDelay: scenario == .chatHistorySlow ? 3 : 0,
+                // UI tests: `-mock-no-bumps` is a server without 0032, so Bump stays hidden.
+                bumps: !ProcessInfo.processInfo.arguments.contains("-mock-no-bumps")
             )
             // UI tests: a slow older page, so "before" and "after" a page lands can
             // both be read with nothing else moving the list.
@@ -385,9 +394,13 @@ final class LiveSessionModel {
                 let seeded = squads.seedSpotSquad(ownerId: session.userId)
                 self.squad = seeded
                 self.mockSpots = MockSpotService(viewerId: session.userId, ownerId: session.userId, call: nil)
+                // UI tests: `-mock-bump-seed` adds someone else's bump: of message 1 in
+                // the long thread (pages back), or of "Who's on tonight?" in the polish one.
+                let seedsBump = ProcessInfo.processInfo.arguments.contains("-mock-bump-seed")
                 if scenario == .chatLongHistory {
                     let long = ChatLongSeed.messages(viewerId: session.userId, squadId: seeded.id, now: Date())
                     for message in long { chat.seed(message) }
+                    if seedsBump { chat.seed(ChatLongSeed.bump(squadId: seeded.id, now: Date())) }
                 } else if scenario != .chatEmpty {
                     let thread = ChatPolishSeed.thread(
                         viewerId: session.userId,
@@ -396,6 +409,7 @@ final class LiveSessionModel {
                         replies: scenario != .chatNoReplies
                     )
                     for message in thread.messages { chat.seed(message) }
+                    if seedsBump { chat.seed(ChatPolishSeed.bump(squadId: seeded.id, now: Date())) }
                     for read in thread.reads { chat.seedRead(userId: read.userId, at: read.lastReadAt) }
                     for mark in thread.reactions { chat.seedReaction(mark) }
                 }
@@ -1831,6 +1845,56 @@ final class LiveSessionModel {
         await deliver(message, session: session)
     }
 
+    /// Long-press Bump. Puts a bump card at the bottom of the thread straight
+    /// away (Sending…), like a send, then lets the server decide. A refusal (too
+    /// soon, bumped recently, a bump of a bump, gone, or no 0032 on the server)
+    /// takes the card back out and says why; a network failure leaves it as Not
+    /// delivered with Retry. The original message is never touched.
+    func bump(_ originalId: UUID) async {
+        guard chatCaps.bumps else {
+            showToast(ChatCapabilities.bumpsUnavailable)
+            return
+        }
+        guard let squad, let original = log.entries.first(where: { $0.id == originalId }), ChatBump.canBump(original) else { return }
+        let session: AuthSession
+        do {
+            session = try requiredSession()
+        } catch {
+            status = (error as? SessionStoreError)?.message ?? "Session restore failed. \(error)"
+            return
+        }
+        let id = UUID()
+        let now = Date()
+        let body = ChatBump.body(original: original.body)
+        let message = RemoteMessage(id: id, squadId: squad.id, senderId: session.userId, body: body, sentAt: now, kind: .bump, bumpOfId: originalId)
+        log.beginSend(id: id, senderId: session.userId, body: body, now: now, kind: .bump, bumpOfId: originalId)
+        outbox.add(OutboxItem(message))
+        followSend = id
+        unreadMarker.clear()
+        await deliver(message, session: session)
+    }
+
+    /// Tap on a bump card: jump to the original, paging back for it when it's
+    /// older than what's loaded (the same path a push uses), and outline it.
+    func openBumped(_ originalId: UUID?) async {
+        guard let originalId else {
+            showToast(ChatBumpCard.deleted)
+            return
+        }
+        await openMessage(originalId, highlight: true)
+    }
+
+    private func highlight(_ id: UUID) {
+        highlightedMessage = id
+        highlightSerial += 1
+        highlightTask?.cancel()
+        highlightTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            if self?.highlightedMessage == id { self?.highlightedMessage = nil }
+        }
+    }
+
     /// Long-press Copy. Says so for a moment, since the clipboard shows nothing.
     func copy(_ id: UUID) {
         guard let entry = log.entries.first(where: { $0.id == id }) else { return }
@@ -1915,7 +1979,9 @@ final class LiveSessionModel {
             senderId: entry.senderId,
             body: entry.body,
             sentAt: entry.sentAt,
-            replyToId: entry.replyToId
+            replyToId: entry.replyToId,
+            kind: entry.kind,
+            bumpOfId: entry.bumpOfId
         )
         // Same id as the first try, so the server's ignore-duplicates keeps one row.
         outbox.add(OutboxItem(message))
@@ -2247,6 +2313,16 @@ final class LiveSessionModel {
         case .staySending:
             break
         case .failed:
+            if message.kind == .bump, let error, let refusal = ChatBump.refusal(error) {
+                // The server said no to this bump: nothing to retry. Take the card
+                // back out and say why, rather than leave a card nobody else sees.
+                log.remove(id: message.id)
+                outbox.remove(id: message.id, squadId: message.squadId, userId: message.senderId)
+                if refusal == .unavailable { chatCaps.bumps = false }
+                if followSend == message.id { followSend = nil }
+                showToast(refusal.text)
+                return
+            }
             log.markFailed(id: message.id)
             if let error {
                 report(error)
@@ -2514,7 +2590,7 @@ final class LiveSessionModel {
     /// Opens a message: scrolls to it when it's loaded, catches up when it's newer
     /// than the loaded chat (a warm tap usually beats the socket), pages back for
     /// it (up to `ChatReveal.maxPages`) when it's older, and says so when it can't.
-    private func openMessage(_ id: UUID) async {
+    private func openMessage(_ id: UUID, highlight marks: Bool = false) async {
         guard let squad, let session = try? requiredSession() else {
             chatOpenLog.error("open \(id.uuidString, privacy: .public): no squad or session")
             return
@@ -2560,6 +2636,7 @@ final class LiveSessionModel {
             chatOpenLog.info("found \(id.uuidString, privacy: .public) after \(pages, privacy: .public) pages")
             scrollHold.endHold()
             followSend = id
+            if marks { highlight(id) }
         case .notInChat, .tooFarBack, .failed:
             chatOpenLog.info("not found \(id.uuidString, privacy: .public): \(String(describing: outcome), privacy: .public)")
             // "Opened this chat." would contradict the line that says why it didn't.
@@ -2615,7 +2692,7 @@ final class LiveSessionModel {
         chatLoad = .loading
         do {
             let chat = chatService(session)
-            chatCaps = ChatCapabilities(replies: await chat.repliesAvailable())
+            chatCaps = ChatCapabilities(replies: await chat.repliesAvailable(), bumps: await chat.bumpsAvailable())
             // The cursor is read first, so nothing marks the chat read between the
             // history landing and the unread divider settling.
             let cursor = try? await chat.ownReadAt(squadId: requested, userId: session.userId)
@@ -2830,7 +2907,8 @@ final class LiveSessionModel {
             config: config,
             accessToken: session.accessToken,
             refresher: tokenRefresher,
-            knownReplies: chatCaps.replies ? true : nil
+            knownReplies: chatCaps.replies ? true : nil,
+            knownBumps: chatCaps.bumps ? true : nil
         )
     }
 
@@ -3507,7 +3585,13 @@ struct LiveSessionView: View {
             case .unread(let count):
                 ChatUnreadDivider(count: count)
             case .message(let bubble):
-                messageRow(bubble)
+                Group {
+                    if let card = bubble.bump {
+                        bumpRow(bubble, card: card)
+                    } else {
+                        messageRow(bubble)
+                    }
+                }
                     .id(bubble.entry.id)
                     // Only tracked rows get a geometry observer, in the
                     // row's background, so tracking never changes the
@@ -3690,6 +3774,13 @@ struct LiveSessionView: View {
                 withTransaction(transaction) {
                     proxy.scrollTo(restore.id, anchor: UnitPoint(x: 0.5, y: restore.unitY))
                 }
+            }
+            // A bump card was tapped and its original is loaded: bring it into view.
+            .onChange(of: model.highlightSerial) { _, _ in
+                guard let id = model.highlightedMessage else { return }
+                model.scrollHold.endHold()
+                model.scrollHold.jumped(toBottom: false)
+                proxy.scrollTo(id, anchor: .center)
             }
             // The viewer scheduled a play session: bring its card into view.
             .onChange(of: model.playScheduledSerial) { _, _ in
@@ -4736,7 +4827,8 @@ struct LiveSessionView: View {
         #endif
         let entry = bubble.entry
         let chipsForRow = ChatReactions.chips(marks: model.board.marks, messageId: entry.id, viewerId: viewerForChat)
-        let actions = ChatAction.available(for: entry, repliesAvailable: model.chatCaps.replies)
+        let actions = ChatAction.available(for: entry, repliesAvailable: model.chatCaps.replies, bumpsAvailable: model.chatCaps.bumps)
+        let highlighted = model.highlightedMessage == entry.id
         let trailing = bubble.side == .trailing
         let edge: HorizontalAlignment = trailing ? .trailing : .leading
         let frameEdge: Alignment = trailing ? .trailing : .leading
@@ -4765,6 +4857,13 @@ struct LiveSessionView: View {
                     .padding(.vertical, SQSpace.s)
                     .frame(minHeight: 44)
                     .background(bubbleFill(bubble), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    // The original a bump card jumped to, for a few seconds.
+                    .overlay {
+                        if highlighted {
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .stroke(SQColor.accent, lineWidth: 3)
+                        }
+                    }
                     .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                     .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 18, style: .continuous))
                     // On the bubble, not the row: the long-press lifts just the bubble, and no
@@ -4774,6 +4873,7 @@ struct LiveSessionView: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityAddTraits(.isButton)
                     .accessibilityLabel(ChatSpeech.bubble(bubble))
+                    .accessibilityValue(highlighted ? ChatBumpJump.highlightedValue : "")
                     // Not spoken; lets UI tests read sender grouping without measuring gaps.
                     .accessibilityIdentifier(ChatSeed.bubbleIdentifier(for: entry.id, startsGroup: bubble.startsGroup))
                     .accessibilityAction { model.selectedMessage = entry.id }
@@ -4883,6 +4983,9 @@ struct LiveSessionView: View {
             if actions.contains(.reply) {
                 Button { run(.reply, on: id) } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
             }
+            if actions.contains(.bump) {
+                Button { run(.bump, on: id) } label: { Label("Bump", systemImage: "arrow.up.circle") }
+            }
             Button { run(.copy, on: id) } label: { Label("Copy", systemImage: "doc.on.doc") }
             if actions.contains(.retry) {
                 Button { run(.retry, on: id) } label: { Label("Retry sending", systemImage: "arrow.clockwise") }
@@ -4908,11 +5011,88 @@ struct LiveSessionView: View {
         case .reply:
             model.startReply(id)
             composerFocused = true
+        case .bump:
+            Task { await model.bump(id) }
         case .copy:
             model.copy(id)
         case .retry:
             Task { await model.retry(id) }
         }
+    }
+
+    /// A bump: "Name bumped a message" over a quote of the original, centred in
+    /// the thread like an event rather than on either side. Tap jumps to the
+    /// original (paging back for it); VoiceOver reads it as one button. Yours
+    /// shows Sending…, Not delivered and Retry like a message.
+    private func bumpRow(_ bubble: ChatBubble, card: ChatBumpCard) -> some View {
+        let entry = bubble.entry
+        let shape = RoundedRectangle(cornerRadius: SQRadius.l, style: .continuous)
+        return VStack(alignment: .center, spacing: 2) {
+            Button {
+                Task { await model.openBumped(card.originalId) }
+            } label: {
+                VStack(alignment: .leading, spacing: SQSpace.xs) {
+                    HStack(alignment: .firstTextBaseline, spacing: SQSpace.xs) {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .foregroundStyle(SQColor.accent)
+                        Text(card.title)
+                            .font(SQType.label)
+                            .foregroundStyle(SQColor.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: SQSpace.xs)
+                        Text(bubble.time)
+                            .font(SQType.micro)
+                            .foregroundStyle(SQColor.subtle)
+                    }
+                    Text(card.quote)
+                        .font(SQType.body)
+                        .foregroundStyle(SQColor.muted)
+                        .lineLimit(4)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, SQSpace.s)
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(SQColor.accent).frame(width: 3)
+                        }
+                }
+                .padding(SQSpace.m)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .background(SQColor.surface2, in: shape)
+                .overlay { shape.stroke(SQColor.hairline, lineWidth: 1) }
+                .opacity(entry.delivery == .failed ? 0.6 : 1)
+                .contentShape(shape)
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(ChatSpeech.bubble(bubble))
+            .accessibilityHint(card.hint)
+            .accessibilityIdentifier(ChatBumpJump.cardIdentifier)
+            if let caption = bubble.caption {
+                Text(caption)
+                    .font(SQType.micro)
+                    .foregroundStyle(entry.delivery == .failed ? SQColor.danger : SQColor.subtle)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .accessibilityIdentifier("delivery-caption")
+            }
+            if entry.delivery == .failed {
+                Button { Task { await model.retry(entry.id) } } label: {
+                    Text("Retry")
+                        .font(SQType.label)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .accessibilityIdentifier("retry-send")
+                .accessibilityLabel("Retry sending")
+            }
+        }
+        .padding(.horizontal, SQSpace.l)
+        .padding(.vertical, SQSpace.xs)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .center)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(ChatSeed.rowIdentifier(for: entry.id))
     }
 
     /// The emoji row: one 44 pt button per reaction, on the bubble's side, wrapping

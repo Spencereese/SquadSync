@@ -539,6 +539,8 @@ final class SupabaseChatService: ChatService {
     private let http: SupabaseHTTP
     /// Set by `repliesAvailable()`. Reads only select `reply_to_id` once it is known to exist.
     private var repliesSupported: Bool?
+    /// Set by `bumpsAvailable()`. Reads select `kind,bump_of_id` only once 0032 is known to be there.
+    private var bumpsSupported: Bool?
 
     /// Newest messages a full history read returns.
     static let historyLimit = 200
@@ -550,10 +552,12 @@ final class SupabaseChatService: ChatService {
         accessToken: String,
         refresher: TokenRefreshing? = nil,
         transport: HTTPTransport = URLSessionTransport.shared,
-        knownReplies: Bool? = nil
+        knownReplies: Bool? = nil,
+        knownBumps: Bool? = nil
     ) {
         self.http = SupabaseHTTP(config: config, accessToken: accessToken, transport: transport, refresher: refresher)
         self.repliesSupported = knownReplies
+        self.bumpsSupported = knownBumps
     }
 
     func history(squadId: UUID) async throws -> [RemoteMessage] {
@@ -751,13 +755,26 @@ final class SupabaseChatService: ChatService {
         return present
     }
 
+    func bumpsAvailable() async -> Bool {
+        if let bumpsSupported { return bumpsSupported }
+        let present = await columnsExist("kind,bump_of_id")
+        bumpsSupported = present
+        return present
+    }
+
     private func replyColumnExists() async -> Bool {
+        await columnsExist("reply_to_id")
+    }
+
+    /// A one-row read that names only `columns`. A missing column is a 400
+    /// (42703 or PGRST204); any other failure also counts as not there.
+    private func columnsExist(_ columns: String) async -> Bool {
         do {
             _ = try await http.send(
                 path: "rest/v1/sq8_messages",
                 method: "GET",
                 query: [
-                    URLQueryItem(name: "select", value: "reply_to_id"),
+                    URLQueryItem(name: "select", value: columns),
                     URLQueryItem(name: "limit", value: "1")
                 ],
                 feature: .messages,
@@ -775,9 +792,10 @@ final class SupabaseChatService: ChatService {
     }
 
     private var messageColumns: String {
-        repliesSupported == true
-            ? "id,squad_id,sender_id,body,sent_at,reply_to_id"
-            : "id,squad_id,sender_id,body,sent_at"
+        var columns = "id,squad_id,sender_id,body,sent_at"
+        if repliesSupported == true { columns += ",reply_to_id" }
+        if bumpsSupported == true { columns += ",kind,bump_of_id" }
+        return columns
     }
 
     /// A full read takes the newest `historyLimit` rows (it used to take the oldest)

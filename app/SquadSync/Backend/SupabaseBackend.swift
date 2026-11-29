@@ -543,6 +543,8 @@ final class SupabaseChatService: ChatService {
     private var bumpsSupported: Bool?
     /// Set by `photosAvailable()`. Reads select `attachments` only once 0035 is known to be there.
     private var photosSupported: Bool?
+    /// Set by `unsendAvailable()`. Reads select `deleted_at` only once 0036 is known to be there.
+    private var unsendSupported: Bool?
 
     /// Newest messages a full history read returns.
     static let historyLimit = 200
@@ -556,12 +558,14 @@ final class SupabaseChatService: ChatService {
         transport: HTTPTransport = URLSessionTransport.shared,
         knownReplies: Bool? = nil,
         knownBumps: Bool? = nil,
-        knownPhotos: Bool? = nil
+        knownPhotos: Bool? = nil,
+        knownUnsend: Bool? = nil
     ) {
         self.http = SupabaseHTTP(config: config, accessToken: accessToken, transport: transport, refresher: refresher)
         self.repliesSupported = knownReplies
         self.bumpsSupported = knownBumps
         self.photosSupported = knownPhotos
+        self.unsendSupported = knownUnsend
     }
 
     func history(squadId: UUID) async throws -> [RemoteMessage] {
@@ -773,6 +777,31 @@ final class SupabaseChatService: ChatService {
         return present
     }
 
+    func unsendAvailable() async -> Bool {
+        if let unsendSupported { return unsendSupported }
+        let present = await columnsExist("deleted_at")
+        unsendSupported = present
+        return present
+    }
+
+    /// One POST to 0036's RPC. The server checks you sent it and are still in
+    /// the group, clears the content for everyone, and answers with the stamp.
+    func unsend(squadId: UUID, messageId: UUID) async throws -> Date {
+        let body = try JSONSerialization.data(withJSONObject: ["message": messageId.uuidString.lowercased()])
+        let data = try await http.send(
+            path: "rest/v1/rpc/sq8_unsend_message",
+            method: "POST",
+            body: body,
+            feature: .messages,
+            optional: true
+        )
+        guard let stamp = ChatUnsend.deletedAt(fromRPC: data) else {
+            throw BackendFailure.rejected("sq8_unsend_bad_reply")
+        }
+        unsendSupported = true
+        return stamp
+    }
+
     private func replyColumnExists() async -> Bool {
         await columnsExist("reply_to_id")
     }
@@ -807,6 +836,7 @@ final class SupabaseChatService: ChatService {
         if repliesSupported == true { columns += ",reply_to_id" }
         if bumpsSupported == true { columns += ",kind,bump_of_id" }
         if photosSupported == true { columns += bumpsSupported == true ? ",attachments" : ",kind,attachments" }
+        if unsendSupported == true { columns += ",deleted_at" }
         return columns
     }
 

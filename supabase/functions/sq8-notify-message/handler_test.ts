@@ -608,3 +608,76 @@ Deno.test("a photo with nobody to notify skips the context read", async () => {
   assertEquals(result.sent, 0);
   assertEquals(calls.map((call) => call.url.split("/rpc/")[1]).filter(Boolean), ["sq8_message_push_targets"]);
 });
+
+// 0036: an unsend is an UPDATE of the row. Nothing is looked up or sent.
+Deno.test("an unsend (UPDATE) reads nothing and sends nothing", async () => {
+  const { status, result, calls } = await run(
+    {
+      type: "UPDATE",
+      table: "sq8_messages",
+      schema: "public",
+      record: {
+        id: "00000000-0000-0000-0000-00000000a001",
+        squad_id: squad,
+        sender_id: sender,
+        body: "Message unsent",
+        deleted_at: "2026-11-29T23:00:00+00:00",
+      },
+      old_record: { id: "00000000-0000-0000-0000-00000000a001", squad_id: squad, sender_id: sender, body: "gg" },
+    },
+    standardRespond([{ token: "ios-token", platform: "ios" }, { token: "android-token", platform: "android" }], []),
+  );
+  assertEquals(status, 200);
+  assertEquals(result.sent, 0);
+  assertEquals(calls, [], "no target lookup, no APNs, no FCM");
+});
+
+Deno.test("any other message UPDATE (no deleted_at) sends nothing either", async () => {
+  const { status, result, calls } = await run(
+    {
+      type: "UPDATE",
+      table: "sq8_messages",
+      schema: "public",
+      record: { id: "00000000-0000-0000-0000-00000000a001", squad_id: squad, sender_id: sender, body: "Bumped: Message unsent", kind: "bump" },
+    },
+    standardRespond([{ token: "ios-token", platform: "ios" }], []),
+  );
+  assertEquals(status, 200);
+  assertEquals(result.sent, 0);
+  assertEquals(calls, []);
+});
+
+Deno.test("a record that arrives already unsent sends nothing", async () => {
+  const { status, result, calls } = await run(
+    {
+      type: "INSERT",
+      table: "sq8_messages",
+      schema: "public",
+      record: {
+        id: "00000000-0000-0000-0000-00000000a001",
+        squad_id: squad,
+        sender_id: sender,
+        body: "Message unsent",
+        deleted_at: "2026-11-29T23:00:00+00:00",
+      },
+    },
+    standardRespond([{ token: "ios-token", platform: "ios" }], []),
+  );
+  assertEquals(status, 200);
+  assertEquals(result.sent, 0);
+  assertEquals(calls, []);
+});
+
+Deno.test("a new message with deleted_at null still pushes", async () => {
+  const { status, result } = await run(
+    {
+      type: "INSERT",
+      table: "sq8_messages",
+      schema: "public",
+      record: { id: "00000000-0000-0000-0000-00000000a001", squad_id: squad, sender_id: sender, body: "gg", deleted_at: null },
+    },
+    standardRespond([{ token: "ios-token", platform: "ios" }], []),
+  );
+  assertEquals(status, 200);
+  assertEquals(result.sent, 1);
+});

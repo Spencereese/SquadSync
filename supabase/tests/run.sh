@@ -105,4 +105,17 @@ psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261129_0035_message_photos.sql"
 psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261129_0035_message_photos.sql"
 psql -v ON_ERROR_STOP=1 -f "$root/tests/sq8_message_photos.sql"
 
+# 0036 (unsend) and 0038 (unsent photos unreadable) after the photo files.
+psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261129_0036_message_unsend.sql"
+psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261129_0036_message_unsend.sql"
+psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261129_0038_unsent_media_unreadable.sql"
+psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261129_0038_unsent_media_unreadable.sql"
+psql -v ON_ERROR_STOP=1 -f "$root/tests/sq8_message_unsend.sql"
+
+# 0037 (typing channel policies), on a stand-in realtime schema.
+psql -v ON_ERROR_STOP=1 -f "$root/tests/00_realtime_stub.sql"
+psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261129_0037_typing_channel.sql"
+psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261129_0037_typing_channel.sql"
+psql -v ON_ERROR_STOP=1 -f "$root/tests/sq8_typing_channel.sql"
+
 echo "sq8 sql tests passed"

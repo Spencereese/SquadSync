@@ -256,9 +256,14 @@ struct RemoteMessage: Equatable, Identifiable, Codable {
     var bumpOfId: UUID? = nil
     /// 0035 `attachments`. Encoded only for a photo, so other sends never name the column.
     var attachments: [ChatAttachment] = []
+    /// 0036 `deleted_at`: when the sender unsent it. Read only, never encoded:
+    /// a client can't insert an unsent row, and unsending is the RPC's job.
+    var deletedAt: Date? = nil
 
     func entry() -> ChatEntry {
-        ChatEntry(id: id, senderId: senderId, body: body, sentAt: sentAt, delivery: .sent, replyToId: replyToId, serverStamp: sentAtStamp, kind: kind, bumpOfId: bumpOfId, attachments: attachments)
+        let made = ChatEntry(id: id, senderId: senderId, body: body, sentAt: sentAt, delivery: .sent, replyToId: replyToId, serverStamp: sentAtStamp, kind: kind, bumpOfId: bumpOfId, attachments: attachments)
+        guard let deletedAt else { return made }
+        return ChatLog.unsent(made, at: deletedAt)
     }
 
     static func == (lhs: RemoteMessage, rhs: RemoteMessage) -> Bool {
@@ -266,6 +271,7 @@ struct RemoteMessage: Equatable, Identifiable, Codable {
             && lhs.body == rhs.body && lhs.sentAt == rhs.sentAt && lhs.replyToId == rhs.replyToId
             && lhs.kind == rhs.kind && lhs.bumpOfId == rhs.bumpOfId
             && lhs.attachments == rhs.attachments
+            && lhs.deletedAt == rhs.deletedAt
     }
 
     enum CodingKeys: String, CodingKey {
@@ -278,6 +284,7 @@ struct RemoteMessage: Equatable, Identifiable, Codable {
         case kind
         case bumpOfId = "bump_of_id"
         case attachments
+        case deletedAt = "deleted_at"
     }
 }
 
@@ -297,6 +304,8 @@ extension RemoteMessage {
         // A malformed list reads as no photos rather than failing the whole page.
         attachments = (try? container.decodeIfPresent([ChatAttachment].self, forKey: .attachments)) ?? []
         if kind == .photo, attachments.isEmpty { kind = .text }
+        // A malformed stamp reads as not unsent rather than failing the page.
+        deletedAt = (try? container.decodeIfPresent(Date.self, forKey: .deletedAt)) ?? nil
         // The same field again as text, when the decoder's dates are strings.
         sentAtStamp = try? container.decode(String.self, forKey: .sentAt)
     }
@@ -435,4 +444,11 @@ protocol ChatService: AnyObject {
     /// Read-only probe for 0035's `attachments` (with 0032's `kind`). False when
     /// either is missing or the probe fails, so Add photos stays hidden.
     func photosAvailable() async -> Bool
+    /// Read-only probe for 0036's `deleted_at`. False when it's missing or the
+    /// probe fails, so Unsend stays hidden and reads never name the column.
+    func unsendAvailable() async -> Bool
+    /// 0036 `sq8_unsend_message`: the sender takes back one of their messages.
+    /// Returns the server's `deleted_at`. Idempotent: a second call returns the
+    /// first stamp. Throws `.notSetUp(.messages)` when the RPC isn't there.
+    func unsend(squadId: UUID, messageId: UUID) async throws -> Date
 }

@@ -10,16 +10,20 @@ struct ChatReplyQuote: Equatable {
     let id: UUID
     let sender: String?
     let body: String?
+    /// The original was unsent (0036): the quote says so and nothing else.
+    var unsent = false
 
     static let missing = "Original message isn't loaded."
 
     var text: String {
+        if unsent { return ChatUnsend.quote }
         guard let body else { return Self.missing }
         guard let sender else { return body }
         return "\(sender): \(body)"
     }
 
     var spoken: String {
+        if unsent { return "Replying to a message that was unsent" }
         guard let body else { return "Replying to a message that isn't loaded" }
         return "Replying to \(sender ?? "a message"): \(body)"
     }
@@ -38,6 +42,8 @@ struct ChatBumpCard: Equatable {
     let sender: String?
     /// The original's text, or the snippet in the bump's body, or nil.
     let body: String?
+    /// The original was unsent (0036).
+    var originalUnsent = false
 
     static let deleted = "The original message was deleted."
     static let unknown = "Original message isn't loaded."
@@ -46,6 +52,7 @@ struct ChatBumpCard: Equatable {
 
     var quote: String {
         guard originalId != nil else { return Self.deleted }
+        if originalUnsent { return ChatUnsend.quote }
         guard let body, !body.isEmpty else { return Self.unknown }
         guard let sender else { return body }
         return "\(sender): \(body)"
@@ -78,6 +85,12 @@ struct ChatBubble: Equatable {
     let reply: ChatReplyQuote?
     /// Set only for a bump (0032 `kind = 'bump'`): draw the bump card, not a bubble.
     var bump: ChatBumpCard? = nil
+
+    /// Unsent (0036): draw the placeholder, no reactions, no reply quote.
+    var unsent: Bool { entry.isUnsent }
+
+    /// "You unsent a message" or "Message unsent".
+    var placeholder: String { ChatUnsend.placeholder(mine: mine) }
 
     /// Your messages sit on the trailing side in the accent color; everyone
     /// else's on the leading side. Reactions and the picker follow the bubble.
@@ -291,7 +304,7 @@ enum ChatThread {
             return nil
         }
         let latest = messages.last
-        let latestMine = messages.last { $0.senderId == context.viewerId && $0.delivery == .sent }
+        let latestMine = messages.last { $0.senderId == context.viewerId && $0.delivery == .sent && !$0.isUnsent }
         let seenLine = latest.flatMap { seen(for: $0, context: context) }
         let byId = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let unreadCount = context.unreadAnchor.map { anchor in
@@ -328,7 +341,7 @@ enum ChatThread {
                 } ?? true
                 let mine = entry.senderId == context.viewerId
                 let isLatest = entry.id == latest?.id
-                let seen = isLatest ? seenLine : nil
+                let seen = isLatest && !entry.isUnsent ? seenLine : nil
                 rows.append(.message(ChatBubble(
                     entry: entry,
                     mine: mine,
@@ -336,17 +349,18 @@ enum ChatThread {
                     endsGroup: ends,
                     senderName: name(for: entry.senderId, context: context),
                     time: context.clock.time(entry.sentAt),
-                    caption: mine ? caption(entry, isLatestMine: entry.id == latestMine?.id, hasSeenLine: seen != nil) : nil,
+                    caption: mine && !entry.isUnsent ? caption(entry, isLatestMine: entry.id == latestMine?.id, hasSeenLine: seen != nil) : nil,
                     seen: seen,
-                    reply: entry.kind == .bump ? nil : entry.replyToId.map { replyId in
+                    reply: entry.kind == .bump || entry.isUnsent ? nil : entry.replyToId.map { replyId in
                         let original = byId[replyId]
                         return ChatReplyQuote(
                             id: replyId,
                             sender: original.map { name(for: $0.senderId, context: context) },
-                            body: original.map(quoteText)
+                            body: original.map(quoteText),
+                            unsent: original?.isUnsent ?? false
                         )
                     },
-                    bump: entry.kind == .bump ? ChatBump.card(for: entry, original: entry.bumpOfId.flatMap { byId[$0] }, context: context) : nil
+                    bump: entry.kind == .bump && !entry.isUnsent ? ChatBump.card(for: entry, original: entry.bumpOfId.flatMap { byId[$0] }, context: context) : nil
                 )))
             }
         }
@@ -356,7 +370,8 @@ enum ChatThread {
     /// A message as a quote (reply banner, reply quote, bump card): its text, or
     /// "Photo" (with the caption) for a photo.
     static func quoteText(_ entry: ChatEntry) -> String {
-        entry.kind == .photo ? ChatPhotoCopy.quote(body: entry.body, count: entry.attachments.count) : entry.body
+        if entry.isUnsent { return ChatUnsend.quote }
+        return entry.kind == .photo ? ChatPhotoCopy.quote(body: entry.body, count: entry.attachments.count) : entry.body
     }
 
     static func name(for userId: UUID, context: Context) -> String {
@@ -369,6 +384,9 @@ enum ChatThread {
         guard case .message(let before) = previous else { return false }
         // A bump card stands on its own: it never joins a run, and nothing joins it.
         guard before.kind == .text, current.kind == .text else { return false }
+        // A placeholder sits on its own too, so "Message unsent" never shares a
+        // bubble run (or the name over it) with real messages.
+        guard !before.isUnsent, !current.isUnsent else { return false }
         return before.senderId == current.senderId
             && clock.sameDay(before.sentAt, current.sentAt)
             && current.sentAt.timeIntervalSince(before.sentAt) < groupGap
@@ -525,6 +543,9 @@ enum ChatSpeech {
     /// chips, delivery caption, and seen line are their own elements right next to
     /// it, so they are not repeated here.
     static func bubble(_ bubble: ChatBubble) -> String {
+        if bubble.unsent {
+            return bubble.mine ? "\(bubble.placeholder), \(bubble.time)" : "\(bubble.senderName), \(bubble.placeholder), \(bubble.time)"
+        }
         if let bump = bubble.bump { return bump.spoken(time: bubble.time) }
         if bubble.entry.kind == .photo {
             return ChatPhotoCopy.spoken(sender: bubble.senderName, body: bubble.entry.body, count: bubble.entry.attachments.count, time: bubble.time)
@@ -578,14 +599,15 @@ enum ChatBump {
             originalId: entry.bumpOfId,
             bumper: ChatThread.name(for: entry.senderId, context: context),
             sender: original.map { ChatThread.name(for: $0.senderId, context: context) },
-            body: original.map(ChatThread.quoteText) ?? snippet(inBody: entry.body)
+            body: original.map(ChatThread.quoteText) ?? snippet(inBody: entry.body),
+            originalUnsent: original?.isUnsent ?? false
         )
     }
 
     /// Only a delivered plain message can be bumped: not one still sending or
     /// failed (nobody else has it), and never a bump (no bump of a bump).
     static func canBump(_ entry: ChatEntry) -> Bool {
-        entry.delivery == .sent && (entry.kind == .text || entry.kind == .photo)
+        entry.delivery == .sent && !entry.isUnsent && (entry.kind == .text || entry.kind == .photo)
     }
 
     /// Why the server said no to a bump. Each one is final for this attempt: the
@@ -641,6 +663,8 @@ enum ChatAction: Equatable, CaseIterable {
     case bump
     case copy
     case retry
+    /// 0036: your own delivered message, when the server has unsend.
+    case unsend
 
     var title: String {
         switch self {
@@ -649,14 +673,20 @@ enum ChatAction: Equatable, CaseIterable {
         case .bump: "Bump"
         case .copy: "Copy"
         case .retry: "Retry sending"
+        case .unsend: ChatUnsend.action
         }
     }
 
-    /// A bump card offers only Retry (when it failed): it isn't a message to
-    /// react to, reply to, copy, or bump again.
-    static func available(for entry: ChatEntry, repliesAvailable: Bool, bumpsAvailable: Bool = false) -> [ChatAction] {
+    /// A bump card offers only Retry (when it failed), or Unsend (yours, sent):
+    /// it isn't a message to react to, reply to, copy, or bump again. An unsent
+    /// placeholder offers nothing. Unsend only when the server has 0036 and
+    /// `mine` (the caller's sender check) says it's yours.
+    static func available(for entry: ChatEntry, repliesAvailable: Bool, bumpsAvailable: Bool = false, unsendAvailable: Bool = false, mine: Bool = false) -> [ChatAction] {
+        if entry.isUnsent { return [] }
+        let unsend = unsendAvailable && mine && entry.delivery == .sent
         if entry.kind == .bump {
-            return entry.delivery == .failed ? [.retry] : []
+            if entry.delivery == .failed { return [.retry] }
+            return unsend ? [.unsend] : []
         }
         var actions: [ChatAction] = []
         if entry.delivery == .sent { actions.append(.react) }
@@ -665,6 +695,7 @@ enum ChatAction: Equatable, CaseIterable {
         // A photo copies its caption; one without a caption has no text to copy.
         if entry.kind != .photo || ChatPhotoCopy.caption(body: entry.body) != nil { actions.append(.copy) }
         if entry.delivery == .failed { actions.append(.retry) }
+        if unsend { actions.append(.unsend) }
         return actions
     }
 }
@@ -676,6 +707,8 @@ struct ChatCapabilities: Equatable {
     var bumps: Bool = false
     /// 0035's `attachments` and 0034's bucket are both there.
     var photos: Bool = false
+    /// 0036's `deleted_at` (and with it `sq8_unsend_message`) is there.
+    var unsend: Bool = false
 
     static let unknown = ChatCapabilities(replies: false, bumps: false, photos: false)
     static let repliesUnavailable = "Replies aren't set up on this server yet."

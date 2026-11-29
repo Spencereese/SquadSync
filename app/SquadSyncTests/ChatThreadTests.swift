@@ -300,7 +300,7 @@ final class ChatThreadTests: XCTestCase {
         XCTAssertEqual(ChatAction.available(for: sent, repliesAvailable: false), [.react, .copy])
         XCTAssertEqual(ChatAction.available(for: entry(2, me, at: 0, delivery: .failed), repliesAvailable: true), [.copy, .retry])
         XCTAssertEqual(ChatAction.available(for: entry(3, me, at: 0, delivery: .sending), repliesAvailable: true), [.copy])
-        XCTAssertEqual(ChatAction.allCases.map(\.title), ["React", "Reply", "Bump", "Copy", "Retry sending"])
+        XCTAssertEqual(ChatAction.allCases.map(\.title), ["React", "Reply", "Bump", "Copy", "Retry sending", "Unsend"])
     }
 
     func testHistoryStatesSayWhatIsHappening() {

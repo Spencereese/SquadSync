@@ -3067,3 +3067,252 @@ struct StepClock {
         print(String(format: "[ui-timing] %@ total %.2fs", name, Date().timeIntervalSince(started)))
     }
 }
+
+// MARK: Chat polish D (typing, unsend, links)
+//
+// Launch arguments (mock backend, DEBUG only):
+//   -mock-typing alex,jordan,sam,casey,me   who types (me checks you're never shown)
+//   -mock-typing-for <s>                    how long they keep refreshing (default 4)
+//   -mock-typing-down                       the private typing channel is refused
+//   -mock-no-unsend                         a server without 0036
+//   -mock-unsend-fails <n>                  the next n unsends drop
+//   -mock-remote-unsend <s>                 Alex unsends "Who's on tonight?" after s seconds
+//   -mock-link-seed                         Jordan's message with links is the newest
+//   -mock-capture-links                     a tapped link is announced, not opened
+extension AccessibilityUITests {
+    private var typingIndicator: String { "typing-indicator" }
+
+    /// A bubble whatever its traits (an unsent placeholder isn't a button).
+    private func anyBubble(_ rowIdentifier: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat.bubble.\(String(rowIdentifier.dropFirst("message-row-".count))).")).firstMatch
+    }
+
+    private func unsendFromLongPress(_ target: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        target.press(forDuration: 1.2)
+        let unsend = app.buttons["Unsend"]
+        guard unsend.waitForExistence(timeout: 5) else {
+            XCTFail("Long-press had no Unsend", file: file, line: line)
+            return false
+        }
+        unsend.tap()
+        return true
+    }
+
+    private func unsendAlert(_ app: XCUIApplication) -> XCUIElement {
+        app.alerts["Unsend this message?"]
+    }
+
+    // Typing
+
+    func testSomeoneTypingShowsAboveTheComposerAndExpires() {
+        let app = launchChat("chatPolish", extra: ["-mock-typing", "alex", "-mock-typing-for", "2"])
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let indicator = element(typingIndicator, in: app)
+        XCTAssertTrue(indicator.waitForExistence(timeout: 10), "No typing line")
+        XCTAssertEqual(indicator.label, "Alex is typing")
+        // Alex goes quiet without a stop signal: the line clears about 5 s later.
+        XCTAssertTrue(waitUntil(timeout: 15) { !indicator.exists }, "The typing line never expired")
+    }
+
+    func testTwoTypersAreNamedAndMoreAreSeveral() {
+        let two = launchChat("chatPolish", extra: ["-mock-typing", "alex,sam", "-mock-typing-for", "20"])
+        let pair = element(typingIndicator, in: two)
+        XCTAssertTrue(pair.waitForExistence(timeout: 15))
+        XCTAssertEqual(pair.label, "Alex and Sam are typing")
+        two.terminate()
+        let many = launchChat("chatPolish", extra: ["-mock-typing", "alex,jordan,sam", "-mock-typing-for", "20"])
+        let several = element(typingIndicator, in: many)
+        XCTAssertTrue(several.waitForExistence(timeout: 15))
+        XCTAssertEqual(several.label, "Several people are typing")
+    }
+
+    func testYouAreNeverShownAsTyping() {
+        let app = launchChat("chatPolish", extra: ["-mock-typing", "me", "-mock-typing-for", "20"])
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        RunLoop.current.run(until: Date().addingTimeInterval(4))
+        XCTAssertFalse(element(typingIndicator, in: app).exists, "Your own signal showed")
+        app.terminate()
+        let mixed = launchChat("chatPolish", extra: ["-mock-typing", "me,alex", "-mock-typing-for", "20"])
+        let indicator = element(typingIndicator, in: mixed)
+        XCTAssertTrue(indicator.waitForExistence(timeout: 15))
+        XCTAssertEqual(indicator.label, "Alex is typing", "Only Alex, never you")
+    }
+
+    func testWithoutTheTypingChannelTheChatWorksAndSaysNothing() {
+        let app = launchChat("chatPolish", extra: ["-mock-typing-down"])
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let field = app.textFields["Message"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("still works")
+        app.buttons["send-message"].tap()
+        XCTAssertTrue(caption("Sent", in: app).waitForExistence(timeout: 5), "Sending broke without typing")
+        XCTAssertFalse(element(typingIndicator, in: app).exists)
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "chat-toast").firstMatch.exists, "The missing channel showed a message")
+    }
+
+    func testTheTypingLineFitsAtLargeTextWithReduceMotion() {
+        let app = launchChat("chatPolish", largeText: true, extra: ["-reduceMotion", "-mock-typing", "alex,sam", "-mock-typing-for", "20"])
+        let indicator = element(typingIndicator, in: app)
+        XCTAssertTrue(indicator.waitForExistence(timeout: 15))
+        XCTAssertEqual(indicator.label, "Alex and Sam are typing")
+        let width = app.windows.firstMatch.frame.width
+        XCTAssertGreaterThanOrEqual(indicator.frame.minX, 0)
+        XCTAssertLessThanOrEqual(indicator.frame.maxX, width + 1, "The typing line runs off screen at AX5: \(indicator.frame)")
+        XCTAssertTrue(app.buttons["send-message"].isHittable, "The typing line pushed Send away")
+    }
+
+    // Unsend
+
+    func testUnsendAsksThenLeavesYouUnsentAMessage() {
+        let app = launchChat("chatPolish")
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let mine = bubble(Polish.mineFirst, in: app)
+        guard scrollChat(to: mine, in: app) else { return }
+        guard unsendFromLongPress(mine, in: app) else { return }
+        let alert = unsendAlert(app)
+        XCTAssertTrue(alert.waitForExistence(timeout: 5), "Unsend didn't ask first")
+        XCTAssertTrue(alert.buttons["Keep"].exists)
+        alert.buttons["Unsend"].tap()
+        let placeholder = anyBubble(Polish.mineFirst, in: app)
+        XCTAssertTrue(waitUntil(timeout: 5) { placeholder.label.contains("You unsent a message") }, "No placeholder: \(placeholder.label)")
+        XCTAssertEqual(placeholder.value as? String, "unsent-placeholder")
+        XCTAssertFalse(placeholder.label.contains("Count me in"), "The text is still read out")
+        // No menu on a placeholder.
+        placeholder.press(forDuration: 1.2)
+        XCTAssertFalse(app.buttons["Copy"].waitForExistence(timeout: 2), "An unsent message still has a menu")
+    }
+
+    func testKeepLeavesTheMessage() {
+        let app = launchChat("chatPolish")
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let mine = bubble(Polish.mineFirst, in: app)
+        guard scrollChat(to: mine, in: app) else { return }
+        let before = mine.label
+        guard unsendFromLongPress(mine, in: app) else { return }
+        let alert = unsendAlert(app)
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["Keep"].tap()
+        XCTAssertTrue(waitUntil(timeout: 3) { !alert.exists })
+        XCTAssertEqual(mine.label, before)
+    }
+
+    func testSomeoneElseUnsendingShowsMessageUnsentLiveAndInTheReply() {
+        let app = launchChat("chatPolish", extra: ["-mock-remote-unsend", "4", "-mock-bump-seed"])
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let question = anyBubble(Polish.question, in: app)
+        guard scrollChat(to: question, in: app) else { return }
+        XCTAssertTrue(question.label.contains("Who's on tonight?"))
+        XCTAssertTrue(waitUntil(timeout: 15) { question.label.contains("Message unsent") }, "Alex's unsend never arrived: \(question.label)")
+        XCTAssertFalse(question.label.contains("Who's on tonight?"))
+        XCTAssertFalse(question.label.contains("You unsent"), "Someone else's reads Message unsent, not You")
+        XCTAssertFalse(element(Polish.question, in: app).descendants(matching: .any)[Polish.thumbs].exists, "Its reactions are still showing")
+        // Sam's reply quoted it; the quote now says so too.
+        let reply = element(Polish.reply, in: app)
+        guard scrollChat(to: reply, in: app) else { return }
+        let quoted = reply.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Message unsent")).firstMatch
+        XCTAssertTrue(quoted.waitForExistence(timeout: 5), "The reply still quotes the unsent text")
+        XCTAssertEqual(reply.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Who's on tonight?")).count, 0)
+        // Alex's bump of it, too.
+        let card = bumpCards(in: app).firstMatch
+        guard scrollChat(to: card, in: app) else { return }
+        XCTAssertTrue(card.label.contains("Message unsent"), card.label)
+        XCTAssertFalse(card.label.contains("Who's on tonight?"), card.label)
+    }
+
+    func testAFailedUnsendKeepsTheMessageAndSaysWhy() {
+        let app = launchChat("chatPolish", extra: ["-mock-unsend-fails", "1"])
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let mine = bubble(Polish.mineFirst, in: app)
+        guard scrollChat(to: mine, in: app) else { return }
+        let before = mine.label
+        guard unsendFromLongPress(mine, in: app) else { return }
+        let alert = unsendAlert(app)
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["Unsend"].tap()
+        XCTAssertTrue(chatToast("Couldn't unsend. Check your connection and try again.", in: app).waitForExistence(timeout: 5), "A failed unsend said nothing")
+        XCTAssertEqual(bubble(Polish.mineFirst, in: app).label, before, "A failed unsend changed the message")
+    }
+
+    func testWithoutUnsendOnTheServerTheMenuHasNoUnsend() {
+        let app = launchChat("chatPolish", extra: ["-mock-no-unsend"])
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let mine = bubble(Polish.mineFirst, in: app)
+        guard scrollChat(to: mine, in: app) else { return }
+        mine.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Copy"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Unsend"].exists, "Unsend offered without 0036")
+    }
+
+    func testSomeoneElsesMessageHasNoUnsend() {
+        let app = launchChat("chatPolish")
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let question = bubble(Polish.question, in: app)
+        guard scrollChat(to: question, in: app) else { return }
+        question.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Copy"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Unsend"].exists, "Unsend offered on Alex's message")
+    }
+
+    func testYourOwnBumpCanBeUnsent() {
+        let app = launchChat("chatPolish")
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        guard bumpFromLongPress(Polish.question, in: app) else { return }
+        let card = bumpCards(in: app).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertTrue(caption("Sent", in: app).waitForExistence(timeout: 5))
+        guard unsendFromLongPress(card, in: app) else { return }
+        let alert = unsendAlert(app)
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["Unsend"].tap()
+        XCTAssertTrue(waitUntil(timeout: 5) { bumpCards(in: app).count == 0 }, "The unsent bump still shows its card")
+        let placeholder = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "You unsent a message")).firstMatch
+        XCTAssertTrue(placeholder.waitForExistence(timeout: 5))
+    }
+
+    func testUnsentPlaceholderFitsAtLargeText() {
+        let app = launchChat("chatPolish", largeText: true, extra: ["-mock-remote-unsend", "2"])
+        let question = anyBubble(Polish.question, in: app)
+        XCTAssertTrue(question.waitForExistence(timeout: 15))
+        XCTAssertTrue(waitUntil(timeout: 15) { question.label.contains("Message unsent") })
+        guard scrollChat(to: question, in: app) else { return }
+        let width = app.windows.firstMatch.frame.width
+        XCTAssertGreaterThanOrEqual(question.frame.minX, 0)
+        XCTAssertLessThanOrEqual(question.frame.maxX, width + 1, "The placeholder runs off screen at AX5: \(question.frame)")
+        assertHitTarget(question, "The unsent placeholder")
+    }
+
+    // Links
+
+    func testLinksAreTappableLinksWithTheRealHost() {
+        let app = launchChat("chatPolish", extra: ["-mock-link-seed", "-mock-capture-links"])
+        let links = app.descendants(matching: .any).matching(identifier: "message-link")
+        XCTAssertTrue(links.firstMatch.waitForExistence(timeout: 15), "No link buttons")
+        XCTAssertEqual(links.count, 3, "Three cards at most per message")
+        XCTAssertEqual(links.element(boundBy: 0).label, "Link, callofduty.com")
+        XCTAssertEqual(links.element(boundBy: 1).label, "Link, discord.gg")
+        XCTAssertEqual(links.element(boundBy: 2).label, "Email, sam@example.com")
+        let first = links.element(boundBy: 0)
+        guard scrollChat(to: first, in: app) else { return }
+        assertHitTarget(first, "A link card")
+        first.tap()
+        XCTAssertTrue(chatToast("Opening https://www.callofduty.com/patchnotes", in: app).waitForExistence(timeout: 5), "Tapping the link did nothing")
+        let email = links.element(boundBy: 2)
+        guard scrollChat(to: email, in: app) else { return }
+        email.tap()
+        XCTAssertTrue(chatToast("Opening mailto:sam@example.com", in: app).waitForExistence(timeout: 5), "Tapping the email did nothing")
+    }
+
+    func testLinkCardsFitAtLargeText() {
+        let app = launchChat("chatPolish", largeText: true, extra: ["-mock-link-seed", "-mock-capture-links"])
+        let link = app.descendants(matching: .any).matching(identifier: "message-link").firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 15))
+        guard scrollChat(to: link, in: app) else { return }
+        let width = app.windows.firstMatch.frame.width
+        XCTAssertGreaterThanOrEqual(link.frame.minX, 0)
+        XCTAssertLessThanOrEqual(link.frame.maxX, width + 1, "A link card runs off screen at AX5: \(link.frame)")
+        assertHitTarget(link, "A link card at AX5")
+        XCTAssertTrue(link.isHittable)
+    }
+}

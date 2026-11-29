@@ -345,3 +345,102 @@ Deno.test("a failed Game on context read still sends, from the row", async () =>
   const aps = (apns.body as { aps: { alert: { title: string; body: string } } }).aps;
   assertEquals(aps.alert, { title: "Game on", body: "Someone's on Apex, need 3" });
 });
+
+// A refused send that isn't a dead token is counted, logged and returned, with
+// status and reason. Before this the webhook answered sent:0 dropped:0
+// skipped:0 and said nothing about why (Nov 29 two-phone run).
+async function quietly<T>(work: () => Promise<T>): Promise<{ value: T; lines: string[] }> {
+  const lines: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => lines.push(args.map(String).join(" "));
+  try {
+    return { value: await work(), lines };
+  } finally {
+    console.warn = original;
+  }
+}
+
+const refusedToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789fe11ed";
+
+Deno.test("an APNs refusal that isn't a 410 is counted and returned, and the token is kept", async () => {
+  const { value, lines } = await quietly(() =>
+    run(
+      {
+        type: "INSERT",
+        table: "sq8_messages",
+        schema: "public",
+        record: { id: "00000000-0000-0000-0000-00000000a001", squad_id: squad, sender_id: sender, body: "gg" },
+      },
+      (call) => {
+        if (call.url.includes("/3/device/")) return json({ reason: "BadDeviceToken" }, 400);
+        return standardRespond([{ token: refusedToken, platform: "ios" }], [])(call);
+      },
+    )
+  );
+  const { status, result, calls } = value;
+  assertEquals(status, 200);
+  assertEquals(result.sent, 0);
+  assertEquals(result.dropped, 0);
+  assertEquals(result.skipped, 0);
+  assertEquals(result.failed, 1);
+  assertEquals(result.failures, [{ platform: "ios", status: 400, reason: "BadDeviceToken", token: "…fe11ed" }]);
+  assertEquals(calls.some((call) => call.url.endsWith("/rpc/sq8_drop_device_token")), false, "only a 410 drops a token");
+  assertEquals(lines.length, 1);
+  assertEquals(lines[0].includes("status=400"), true);
+  assertEquals(lines[0].includes("reason=BadDeviceToken"), true);
+  assertEquals(lines[0].includes(refusedToken), false, "the full token is never logged");
+  assertEquals(JSON.stringify(result).includes(refusedToken), false, "nor returned");
+});
+
+Deno.test("a 410 is still dropped and isn't counted as a failure", async () => {
+  const { value, lines } = await quietly(() =>
+    run(
+      { record: { id: "00000000-0000-0000-0000-00000000a001", squad_id: squad, sender_id: sender } },
+      (call) => {
+        if (call.url.includes("/3/device/")) return json({ reason: "Unregistered" }, 410);
+        if (call.url.endsWith("/rpc/sq8_drop_device_token")) return new Response(null, { status: 204 });
+        return standardRespond([{ token: "gone-token", platform: "ios" }], [])(call);
+      },
+    )
+  );
+  assertEquals(value.result.dropped, 1);
+  assertEquals(value.result.failed, 0);
+  assertEquals(value.result.failures, []);
+  assertEquals(lines, []);
+});
+
+Deno.test("mixed results: one sent, one refused, one unreachable, one FCM refusal", async () => {
+  const targets = [
+    { token: "good-token-000001", platform: "ios" },
+    { token: "expired-key-000002", platform: "ios" },
+    { token: "offline-token-000003", platform: "ios" },
+    { token: "android-token-000004", platform: "android" },
+  ];
+  const { value, lines } = await quietly(() =>
+    run(
+      { record: { id: "00000000-0000-0000-0000-00000000a001", squad_id: squad, sender_id: sender } },
+      (call) => {
+        if (call.url.endsWith("/3/device/good-token-000001")) return new Response(null, { status: 200 });
+        if (call.url.endsWith("/3/device/expired-key-000002")) {
+          return json({ reason: "ExpiredProviderToken" }, 403);
+        }
+        // fetch rejecting (no HTTP answer) must not escape the handler.
+        if (call.url.endsWith("/3/device/offline-token-000003")) throw new TypeError("connection reset");
+        if (call.url.includes("fcm.googleapis.com")) {
+          return json({ error: { status: "PERMISSION_DENIED", details: [{ errorCode: "SENDER_ID_MISMATCH" }] } }, 403);
+        }
+        return standardRespond(targets, [])(call);
+      },
+    )
+  );
+  assertEquals(value.status, 200);
+  assertEquals(value.result.sent, 1);
+  assertEquals(value.result.dropped, 0);
+  assertEquals(value.result.failed, 3);
+  assertEquals(value.result.failures, [
+    { platform: "ios", status: 403, reason: "ExpiredProviderToken", token: "…000002" },
+    { platform: "ios", status: 0, reason: "network: TypeError", token: "…000003" },
+    { platform: "android", status: 403, reason: "SENDER_ID_MISMATCH", token: "…000004" },
+  ]);
+  assertEquals(lines.length, 3);
+});

@@ -27,6 +27,9 @@ final class PushCoordinator {
     /// Empty when the last store succeeded. Debug-visible; not a user-facing alarm.
     private(set) var storeFailure = ""
     private var asked = false
+    /// Tokens the register RPC accepted since this launch. Not saved: a new launch
+    /// (including the first one after a reinstall) registers the saved token once more.
+    private var confirmedThisLaunch: Set<String> = []
 
     private let tokenKey = "sq8.push.registered-token"
     private let seenKey = "sq8.push.seen-token"
@@ -168,10 +171,15 @@ final class PushCoordinator {
     }
 
     func plan(_ token: String) -> TokenRotation.Action {
-        TokenRotation.onToken(token, previous: storedToken)
+        TokenRotation.onToken(
+            token,
+            previous: storedToken,
+            confirmedThisLaunch: confirmedThisLaunch.contains(token.trimmingCharacters(in: .whitespacesAndNewlines))
+        )
     }
 
     func remember(_ token: String) {
+        confirmedThisLaunch.insert(token)
         storedToken = token
         seenToken = token
         storeFailure = ""
@@ -191,6 +199,7 @@ final class PushCoordinator {
 
     func signOutAction() -> TokenRotation.Action {
         let action = TokenRotation.onSignOut(previous: storedToken)
+        confirmedThisLaunch.removeAll()
         storedToken = nil
         seenToken = nil
         storeFailure = ""
@@ -203,6 +212,11 @@ final class PushCoordinator {
     }
 
     #if DEBUG
+    /// Tests: what a relaunch keeps (the saved token) and forgets (this launch's confirmations).
+    func simulateRelaunchForTests() {
+        confirmedThisLaunch.removeAll()
+    }
+
     func resetForTests() {
         pending = nil
         notice = ""
@@ -215,6 +229,7 @@ final class PushCoordinator {
         seenToken = nil
         storeFailure = ""
         asked = false
+        confirmedThisLaunch.removeAll()
         UserDefaults.standard.removeObject(forKey: tokenKey)
         UserDefaults.standard.removeObject(forKey: seenKey)
         UserDefaults.standard.removeObject(forKey: askedKey)

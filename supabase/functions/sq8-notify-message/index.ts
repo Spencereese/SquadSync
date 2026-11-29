@@ -10,9 +10,20 @@
 // This function uses the service role, so it must not trust a client-supplied
 // recipient list. FCM is HTTP v1 with a service-account JWT, not the legacy
 // server key.
+// A refused send that isn't a dead token is counted in `failed`, logged with
+// its status and reason, and returned in `failures` (failures.ts). Tokens are
+// only ever shown by their last six characters.
 
 import { apnsAuthorization, apnsHost, buildApnsPayload, missingApnsSecrets } from "./apns.ts";
 import { unauthorizedResponse, webhookAuthorized } from "./auth.ts";
+import {
+  type PushFailure,
+  apnsFailure,
+  failureLogLine,
+  fcmFailure,
+  maxReportedFailures,
+  networkFailure,
+} from "./failures.ts";
 import {
   AccessTokenCache,
   type ServiceAccount,
@@ -333,57 +344,88 @@ Deno.serve(async (request) => {
   let sent = 0;
   let dropped = 0;
   let skipped = 0;
+  const failures: PushFailure[] = [];
+  const fail = (failure: PushFailure) => {
+    failures.push(failure);
+    console.warn(failureLogLine(failure));
+  };
   for (const row of rows) {
     if (row.platform === "ios") {
       if (!apnsBearer || !apnsEnv.APNS_BUNDLE_ID) {
         skipped += 1;
         continue;
       }
-      const response = await fetch(
-        `${apnsHost(Deno.env.get("APNS_SANDBOX") !== "false")}/3/device/${row.token}`,
-        {
-          method: "POST",
-          headers: {
-            authorization: `bearer ${apnsBearer}`,
-            "apns-topic": apnsEnv.APNS_BUNDLE_ID,
-            "apns-push-type": "alert",
-            "apns-priority": "10",
-            ...content.apnsHeaders,
-            "content-type": "application/json",
+      let response: Response;
+      try {
+        response = await fetch(
+          `${apnsHost(Deno.env.get("APNS_SANDBOX") !== "false")}/3/device/${row.token}`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `bearer ${apnsBearer}`,
+              "apns-topic": apnsEnv.APNS_BUNDLE_ID,
+              "apns-push-type": "alert",
+              "apns-priority": "10",
+              ...content.apnsHeaders,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify(content.apns()),
           },
-          body: JSON.stringify(content.apns()),
-        },
-      );
-      if (response.ok) sent += 1;
-      else if (response.status === 410) {
+        );
+      } catch (error) {
+        fail(networkFailure("ios", row.token, error));
+        continue;
+      }
+      if (response.ok) {
+        await response.body?.cancel();
+        sent += 1;
+        continue;
+      }
+      const refusal = await response.json().catch(() => null);
+      if (response.status === 410) {
+        // Unregistered: the token is dead. Cleanup is unchanged.
         const removed = await rpc(url, key, "sq8_drop_device_token", { device_token: row.token });
         if (removed.ok) dropped += 1;
+        await removed.body?.cancel();
+        continue;
       }
+      fail(apnsFailure(row.token, response.status, refusal));
       continue;
     }
     if (!bearer || !account) {
       skipped += 1;
       continue;
     }
-    const response = await fetch(
-      `https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`,
-      {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${bearer}`,
-          "content-type": "application/json",
+    let response: Response;
+    try {
+      response = await fetch(
+        `https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${bearer}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(content.fcm(row.token)),
         },
-        body: JSON.stringify(content.fcm(row.token)),
-      },
-    );
+      );
+    } catch (error) {
+      fail(networkFailure("android", row.token, error));
+      continue;
+    }
     if (response.ok) {
+      await response.body?.cancel();
       sent += 1;
       continue;
     }
     const failure = await response.json().catch(() => null);
-    if (!tokenShouldBeDropped(failure)) continue;
+    if (!tokenShouldBeDropped(failure)) {
+      fail(fcmFailure(row.token, response.status, failure));
+      continue;
+    }
     const removed = await rpc(url, key, "sq8_drop_device_token", { device_token: row.token });
     if (removed.ok) dropped += 1;
+    await removed.body?.cancel();
   }
 
   return new Response(JSON.stringify({
@@ -391,6 +433,8 @@ Deno.serve(async (request) => {
     sent,
     dropped,
     skipped,
+    failed: failures.length,
+    failures: failures.slice(0, maxReportedFailures),
     apns: apnsMissing.length === 0 ? "ready" : "key missing",
   }), {
     status: 200,

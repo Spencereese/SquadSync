@@ -317,6 +317,71 @@ final class PushRouteTests: XCTestCase {
         coordinator.resetForTests()
     }
 
+    func testASavedTokenIsRegisteredAgainOncePerLaunch() {
+        XCTAssertEqual(TokenRotation.onToken("abc", previous: "abc", confirmedThisLaunch: false), .register("abc"))
+        XCTAssertEqual(TokenRotation.onToken("abc", previous: "abc", confirmedThisLaunch: true), .none)
+        XCTAssertEqual(
+            TokenRotation.onToken("def", previous: "abc", confirmedThisLaunch: false),
+            .replace(old: "abc", new: "def"),
+            "A new token still replaces the old one"
+        )
+        XCTAssertEqual(TokenRotation.onToken(" ", previous: "abc", confirmedThisLaunch: false), .none)
+    }
+
+    func testARelaunchUpsertsTheSavedTokenOnceSoUpdatedAtMoves() async throws {
+        let coordinator = PushCoordinator.shared
+        coordinator.resetForTests()
+        let config = BackendConfig(urlText: "https://example.supabase.co", anonKey: "anon-test")
+
+        let first = ScriptedTransport(responses: [(204, Data())])
+        await PushTokenSync.apply(
+            token: "aabbcc",
+            service: SupabaseSquadService(config: config, accessToken: "access", transport: first, presence: FunctionPresence()),
+            coordinator: coordinator
+        )
+        XCTAssertEqual(coordinator.storedToken, "aabbcc")
+        XCTAssertEqual(first.requests.count, 1)
+
+        let sameLaunch = ScriptedTransport(responses: [])
+        await PushTokenSync.apply(
+            token: "aabbcc",
+            service: SupabaseSquadService(config: config, accessToken: "access", transport: sameLaunch, presence: FunctionPresence()),
+            coordinator: coordinator
+        )
+        XCTAssertTrue(sameLaunch.requests.isEmpty, "One upsert per launch, not one per foreground")
+
+        // A relaunch (or the first launch after a reinstall that kept the app's data)
+        // still has the saved token, and registers it once more.
+        coordinator.simulateRelaunchForTests()
+        XCTAssertEqual(coordinator.storedToken, "aabbcc")
+        XCTAssertEqual(coordinator.plan("aabbcc"), .register("aabbcc"))
+        let relaunch = ScriptedTransport(responses: [(204, Data())])
+        await PushTokenSync.apply(
+            token: "aabbcc",
+            service: SupabaseSquadService(config: config, accessToken: "access", transport: relaunch, presence: FunctionPresence()),
+            coordinator: coordinator
+        )
+        let posts = relaunch.requests.filter { $0.httpMethod == "POST" }
+        XCTAssertEqual(posts.count, 1)
+        XCTAssertTrue(posts[0].url?.path.hasSuffix("sq8_register_device_token") == true, "Only the register upsert; nothing is unregistered")
+        let body = try JSONSerialization.jsonObject(with: posts[0].httpBody ?? Data()) as? [String: Any]
+        XCTAssertEqual(body?["device_token"] as? String, "aabbcc")
+        XCTAssertEqual(coordinator.plan("aabbcc"), .none)
+
+        // A failed re-upsert keeps the saved token and tries again next time.
+        coordinator.simulateRelaunchForTests()
+        let down = ScriptedTransport(responses: [(500, Data("{\"message\":\"not stored\"}".utf8))])
+        await PushTokenSync.apply(
+            token: "aabbcc",
+            service: SupabaseSquadService(config: config, accessToken: "access", transport: down, presence: FunctionPresence()),
+            coordinator: coordinator
+        )
+        XCTAssertEqual(coordinator.storeFailure, "not stored")
+        XCTAssertEqual(coordinator.storedToken, "aabbcc")
+        XCTAssertEqual(coordinator.plan("aabbcc"), .register("aabbcc"))
+        coordinator.resetForTests()
+    }
+
     func testTheMockFooterSaysItIsSampleData() {
         let model = LiveSessionModel(
             config: BackendConfig(urlText: "https://example.supabase.co", anonKey: "anon-test"),

@@ -407,6 +407,22 @@ enum LeaveProbe {
 enum ReadAdvance {
     /// Arriving over the socket is not the same as the reader being at the bottom.
     static func catchesUp(pinned: Bool) -> Bool { pinned }
+
+    /// Where catching up moves your read cursor, or nil to leave it alone.
+    ///
+    /// - Nothing until the chat's first load has settled the unread divider: that
+    ///   load reads your cursor from the server, and a catch-up that wrote first
+    ///   (the app turning active at launch, before the history landed) moved the
+    ///   cursor to "now", so the divider never showed and the unread messages were
+    ///   marked read unseen.
+    /// - Never past the newest message that's loaded: the cursor says what you've
+    ///   seen, and anything sent after it isn't on screen yet. Was `max(now, newest)`.
+    /// - Never behind the cursor you already have (from the server or this device).
+    static func cursor(pinned: Bool, unreadSettled: Bool, newestLoaded: Date?, current: Date?) -> Date? {
+        guard catchesUp(pinned: pinned), unreadSettled, let newestLoaded else { return nil }
+        guard let current else { return newestLoaded }
+        return max(newestLoaded, current)
+    }
 }
 
 struct ReceiptBook: Equatable {

@@ -3185,9 +3185,17 @@ final class LiveSessionModel {
         await openMessage(messageId)
     }
 
+    /// You're at the bottom: your read cursor moves to the newest loaded message.
+    /// Not before this squad's first load has settled the unread divider (see
+    /// `ReadAdvance.cursor`), so a catch-up racing the load can't erase it.
     func catchUp(pinned: Bool) async {
-        guard ReadAdvance.catchesUp(pinned: pinned), let squad, let session = try? requiredSession() else { return }
-        let seenAt = max(Date(), log.ordered.last?.sentAt ?? .distantPast)
+        guard let squad, loadedSquad == squad.id, let session = try? requiredSession() else { return }
+        guard let seenAt = ReadAdvance.cursor(
+            pinned: pinned,
+            unreadSettled: unreadMarker.settled,
+            newestLoaded: log.ordered.last?.sentAt,
+            current: log.lastReadAt
+        ) else { return }
         do {
             try await chatService(session).markRead(
                 squadId: squad.id,

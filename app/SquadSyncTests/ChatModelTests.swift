@@ -27,6 +27,25 @@ final class ChatModelTests: XCTestCase {
         XCTAssertNil(model.unreadMarker.anchor, "Sending clears the divider")
     }
 
+    /// The app turning active at launch catches up before the chat's first load
+    /// has read your cursor. That catch-up used to write "now" to the server, so
+    /// the load found nothing unread: no divider, and Jordan's and Sam's messages
+    /// marked read unseen (testMessagePolishStaysUsableAtLargeText's flake).
+    func testACatchUpBeforeTheFirstLoadKeepsTheUnreadDivider() async {
+        let model = model(.chatPolish)
+        XCTAssertNotNil(model.squad, "The race needs a squad before the load")
+        await model.catchUp(pinned: true)
+        await model.reloadChat()
+        XCTAssertEqual(model.chatLoad, .loaded)
+        XCTAssertEqual(model.unreadMarker.anchor, ChatPolishSeed.firstUnread, "A catch-up before the load erased the divider")
+        let firstUnread = model.log.entries.first { $0.id == ChatPolishSeed.firstUnread }!
+        let cursor = try! XCTUnwrap(model.log.lastReadAt)
+        XCTAssertLessThan(cursor, firstUnread.sentAt, "The unread messages were marked read before anyone saw them")
+        await model.catchUp(pinned: true)
+        XCTAssertEqual(model.log.lastReadAt, model.log.ordered.last?.sentAt, "Caught up to the newest loaded message, not past it")
+        XCTAssertEqual(model.unreadMarker.anchor, ChatPolishSeed.firstUnread, "Reading must not move the divider")
+    }
+
     /// The mock backend has no socket, so it polls every 3 s for the app's whole
     /// life. A poll that brings nothing new must not write anything a view reads:
     /// an @Observable write redraws its readers even when the value is equal, and

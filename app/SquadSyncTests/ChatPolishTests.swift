@@ -768,3 +768,61 @@ final class ChatUnsendServerTests: XCTestCase {
         XCTAssertEqual(transport.requests.count, 0)
     }
 }
+
+/// The read cursor and the unread divider: a catch-up that races the chat's
+/// first load must not erase the divider or mark unseen messages read.
+final class ReadCursorRaceTests: XCTestCase {
+    private let me = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+    private let squadId = UUID(uuidString: "00000000-0000-0000-0000-0000000000A1")!
+    private let now = Date(timeIntervalSince1970: 1_795_993_805)
+
+    private func seededLog() -> (log: ChatLog, serverCursor: Date) {
+        let thread = ChatPolishSeed.thread(viewerId: me, squadId: squadId, now: now)
+        var log = ChatLog()
+        log.adopt(replacingSquad: false, history: thread.messages.map { $0.entry() })
+        let cursor = thread.reads.first { $0.userId == me }!.lastReadAt
+        return (log, cursor)
+    }
+
+    func testNoCatchUpBeforeTheFirstLoadSettlesTheDivider() {
+        // The app turning active at launch, before the history has landed.
+        XCTAssertNil(ReadAdvance.cursor(pinned: true, unreadSettled: false, newestLoaded: nil, current: nil))
+        // History in, divider not settled yet (the load is between its awaits).
+        let (log, _) = seededLog()
+        XCTAssertNil(ReadAdvance.cursor(pinned: true, unreadSettled: false, newestLoaded: log.ordered.last?.sentAt, current: log.lastReadAt))
+        // Settled but nothing loaded: nothing to say you've seen.
+        XCTAssertNil(ReadAdvance.cursor(pinned: true, unreadSettled: true, newestLoaded: nil, current: nil))
+        // Scrolled up: never.
+        XCTAssertNil(ReadAdvance.cursor(pinned: false, unreadSettled: true, newestLoaded: now, current: nil))
+    }
+
+    func testTheDividerSettlesFromTheServerCursorThenCatchUpStopsAtTheNewest() {
+        var (log, serverCursor) = seededLog()
+        var marker = ChatUnreadMarker()
+        log.markRead(at: serverCursor)
+        marker.settle(log: log, viewerId: me)
+        XCTAssertEqual(marker.anchor, ChatPolishSeed.firstUnread)
+        let newest = log.ordered.last!.sentAt
+        let seen = ReadAdvance.cursor(pinned: true, unreadSettled: marker.settled, newestLoaded: newest, current: log.lastReadAt)
+        XCTAssertEqual(seen, newest, "Caught up to the newest loaded message, not to now")
+        log.markRead(at: seen!)
+        marker.settle(log: log, viewerId: me)
+        XCTAssertEqual(marker.anchor, ChatPolishSeed.firstUnread, "Reading must not move the divider")
+    }
+
+    func testCatchingUpNeverMovesTheCursorBack() {
+        let newest = now.addingTimeInterval(-60)
+        XCTAssertEqual(ReadAdvance.cursor(pinned: true, unreadSettled: true, newestLoaded: newest, current: now), now)
+        XCTAssertEqual(ReadAdvance.cursor(pinned: true, unreadSettled: true, newestLoaded: newest, current: newest.addingTimeInterval(-1)), newest)
+    }
+
+    /// What the old catch-up did when it won the race: `max(now, newest)` with
+    /// nothing loaded is "now", written as your cursor before the load read it.
+    func testACursorAtNowLeavesNoDividerWhichIsWhyTheGateExists() {
+        var (log, _) = seededLog()
+        log.markRead(at: now)
+        var marker = ChatUnreadMarker()
+        marker.settle(log: log, viewerId: me)
+        XCTAssertNil(marker.anchor)
+    }
+}

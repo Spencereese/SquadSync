@@ -17,6 +17,11 @@ final class RealtimeClient {
         /// carry only the user id; the model decides whether it touches this squad.
         case checkInRemoved(UUID?)
         case phase(RealtimeLink)
+        /// Someone's typing signal on the squad's private typing channel.
+        case typing(userId: UUID, typing: Bool)
+        /// The typing channel joined (true) or was refused or dropped (false).
+        /// False is silent: the chat works the same without it.
+        case typingChannel(Bool)
     }
 
     var onEvent: (Event) -> Void = { _ in }
@@ -37,6 +42,13 @@ final class RealtimeClient {
     private(set) var joined = false
     private var nextRef = 100
     private let topicPrefix = "realtime:sq8"
+    /// Opt in before `start` to also join the squad's private typing channel
+    /// (`realtime:sq8-typing:<squad>`, broadcast only, RLS from 0037). Off by
+    /// default, so a client that doesn't ask sends exactly what it always did.
+    var typingEnabled = false
+    /// True once the typing channel's join is acknowledged.
+    private(set) var typingJoined = false
+    private let typingPrefix = "realtime:sq8-typing:"
     /// Tests pass a sender to capture frames; the app leaves it nil and uses a socket.
     private let sender: ((String) async -> Void)?
 
@@ -45,6 +57,7 @@ final class RealtimeClient {
     }
 
     private var topic: String { "\(topicPrefix):\(squadId.uuidString.lowercased())" }
+    var typingTopic: String { "\(typingPrefix)\(squadId.uuidString.lowercased())" }
     private static let socketSession: URLSession = {
         let configuration = URLSessionConfiguration.default
         configuration.waitsForConnectivity = true
@@ -64,6 +77,7 @@ final class RealtimeClient {
     func stop() {
         stopped = true
         joined = false
+        typingJoined = false
         listen?.cancel()
         heart?.cancel()
         reconnect?.cancel()
@@ -76,6 +90,7 @@ final class RealtimeClient {
         heart?.cancel()
         task?.cancel(with: .goingAway, reason: nil)
         joined = false
+        typingJoined = false
         guard !stopped, let url = socketURL() else {
             onEvent(.phase(.down))
             return
@@ -140,6 +155,48 @@ final class RealtimeClient {
             ]
         ]
         await send(topic: topic, event: "phx_join", payload: payload, ref: "1")
+        if typingEnabled { await sendTypingJoin() }
+    }
+
+    /// A second channel on the same socket: private, broadcast only, nothing
+    /// echoed back to the sender. Realtime checks 0037's policies on
+    /// realtime.messages at join; without them the join is refused and typing
+    /// stays off (`.typingChannel(false)`), with no retry loop.
+    private func sendTypingJoin() async {
+        let payload: [String: Any] = [
+            "access_token": accessToken,
+            "config": [
+                "broadcast": ["ack": false, "self": false],
+                "presence": ["key": ""],
+                "postgres_changes": [] as [[String: Any]],
+                "private": true
+            ]
+        ]
+        await send([
+            "topic": typingTopic,
+            "event": "phx_join",
+            "payload": payload,
+            "ref": "t1",
+            "join_ref": "t1"
+        ])
+    }
+
+    /// Says you're typing (or stopped). Dropped unless the typing channel joined.
+    func sendTyping(userId: UUID, typing: Bool) {
+        guard typingJoined, !stopped else { return }
+        nextRef += 1
+        let frame: [String: Any] = [
+            "topic": typingTopic,
+            "event": "broadcast",
+            "payload": [
+                "type": "broadcast",
+                "event": TypingPayload.event,
+                "payload": TypingPayload.make(userId: userId, typing: typing)
+            ],
+            "ref": "\(nextRef)",
+            "join_ref": "t1"
+        ]
+        Task { [weak self] in await self?.send(frame) }
     }
 
     private func change(_ table: String, filter: String?, event: String = "*") -> [String: Any] {
@@ -173,6 +230,12 @@ final class RealtimeClient {
         nextRef += 1
         let frame = RealtimeFrames.accessToken(topic: topic, token: fresh, ref: "\(nextRef)")
         Task { [weak self] in await self?.send(frame) }
+        if typingJoined {
+            nextRef += 1
+            var typingFrame = RealtimeFrames.accessToken(topic: typingTopic, token: fresh, ref: "\(nextRef)")
+            typingFrame["join_ref"] = "t1"
+            Task { [weak self] in await self?.send(typingFrame) }
+        }
     }
 
     private func send(topic: String, event: String, payload: [String: Any], ref: String) async {
@@ -239,6 +302,12 @@ final class RealtimeClient {
         let event = object["event"] as? String ?? ""
         let topic = object["topic"] as? String ?? ""
         let payload = object["payload"] as? [String: Any] ?? [:]
+        // The typing channel first: its topic also starts with "realtime:sq8".
+        // Nothing on it ever reconnects the socket or touches the chat's link.
+        if topic.hasPrefix(typingPrefix) {
+            handleTyping(event: event, topic: topic, payload: payload)
+            return
+        }
         if event == "phx_reply", topic.hasPrefix(topicPrefix) {
             let status = payload["status"] as? String ?? ""
             if status == "ok" {
@@ -307,6 +376,36 @@ final class RealtimeClient {
         }
     }
 
+    private func handleTyping(event: String, topic: String, payload: [String: Any]) {
+        guard topic == typingTopic else { return }
+        switch event {
+        case "phx_reply":
+            // Only the join's answer changes state; later replies (an
+            // access_token ack) keep it.
+            let ok = (payload["status"] as? String) == "ok"
+            if ok, !typingJoined {
+                typingJoined = true
+                onEvent(.typingChannel(true))
+            } else if !ok {
+                typingJoined = false
+                onEvent(.typingChannel(false))
+            }
+        case "phx_error", "phx_close":
+            if typingJoined || event == "phx_error" {
+                typingJoined = false
+                onEvent(.typingChannel(false))
+            }
+        case "broadcast":
+            guard typingJoined,
+                  (payload["event"] as? String) == TypingPayload.event,
+                  let inner = payload["payload"] as? [String: Any],
+                  let signal = TypingPayload.parse(inner) else { return }
+            onEvent(.typing(userId: signal.userId, typing: signal.typing))
+        default:
+            break
+        }
+    }
+
     private func uuid(_ value: Any?) -> UUID? {
         if let id = value as? UUID { return id }
         if let text = value as? String { return UUID(uuidString: text) }
@@ -333,6 +432,8 @@ extension RemoteMessage {
             photos = decoded
         }
         let readKind: MessageKind = kind == .photo && photos.isEmpty ? .text : kind
-        self.init(id: id, squadId: squadId, senderId: senderId, body: body, sentAt: sentAt, replyToId: reply, kind: readKind, bumpOfId: readKind == .bump ? bumpOf : nil, attachments: readKind == .photo ? photos : [])
+        // 0036: an UPDATE that unsent the row carries its stamp.
+        let gone = (record["deleted_at"] as? String).flatMap { BackendJSON.parse($0) ?? ChatUnsend.postgresStamp($0) }
+        self.init(id: id, squadId: squadId, senderId: senderId, body: body, sentAt: sentAt, replyToId: reply, kind: readKind, bumpOfId: readKind == .bump ? bumpOf : nil, attachments: readKind == .photo ? photos : [], deletedAt: gone)
     }
 }

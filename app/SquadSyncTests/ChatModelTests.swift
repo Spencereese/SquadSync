@@ -27,6 +27,25 @@ final class ChatModelTests: XCTestCase {
         XCTAssertNil(model.unreadMarker.anchor, "Sending clears the divider")
     }
 
+    /// The app turning active at launch catches up before the chat's first load
+    /// has read your cursor. That catch-up used to write "now" to the server, so
+    /// the load found nothing unread: no divider, and Jordan's and Sam's messages
+    /// marked read unseen (testMessagePolishStaysUsableAtLargeText's flake).
+    func testACatchUpBeforeTheFirstLoadKeepsTheUnreadDivider() async {
+        let model = model(.chatPolish)
+        XCTAssertNotNil(model.squad, "The race needs a squad before the load")
+        await model.catchUp(pinned: true)
+        await model.reloadChat()
+        XCTAssertEqual(model.chatLoad, .loaded)
+        XCTAssertEqual(model.unreadMarker.anchor, ChatPolishSeed.firstUnread, "A catch-up before the load erased the divider")
+        let firstUnread = model.log.entries.first { $0.id == ChatPolishSeed.firstUnread }!
+        let cursor = try! XCTUnwrap(model.log.lastReadAt)
+        XCTAssertLessThan(cursor, firstUnread.sentAt, "The unread messages were marked read before anyone saw them")
+        await model.catchUp(pinned: true)
+        XCTAssertEqual(model.log.lastReadAt, model.log.ordered.last?.sentAt, "Caught up to the newest loaded message, not past it")
+        XCTAssertEqual(model.unreadMarker.anchor, ChatPolishSeed.firstUnread, "Reading must not move the divider")
+    }
+
     /// The mock backend has no socket, so it polls every 3 s for the app's whole
     /// life. A poll that brings nothing new must not write anything a view reads:
     /// an @Observable write redraws its readers even when the value is equal, and
@@ -536,6 +555,138 @@ final class ChatModelTests: XCTestCase {
         model.copyText = { copied.append($0) }
         model.copy(ChatPolishSeed.photoWithCaption)
         XCTAssertEqual(copied, ["Lobby's up, look at this loadout"])
+    }
+
+
+    // MARK: Chat polish D (unsend, typing, links)
+
+    func testUnsendAsksFirstThenTurnsYourMessageIntoAPlaceholderForEveryone() async throws {
+        let model = model(.chatPolish)
+        let mine = ChatPolishSeed.id(0x23)
+        await model.reloadChat()
+        XCTAssertTrue(model.chatCaps.unsend, "The mock server has 0036")
+        model.askUnsend(mine)
+        XCTAssertEqual(model.unsendTarget, mine)
+        XCTAssertEqual(model.log.entries.first { $0.id == mine }?.isUnsent, false, "Nothing happens before the confirm")
+        await model.confirmUnsend(mine)
+        XCTAssertNil(model.unsendTarget)
+        let entry = try XCTUnwrap(model.log.entries.first { $0.id == mine })
+        XCTAssertTrue(entry.isUnsent)
+        XCTAssertEqual(entry.body, "")
+        let mock = try XCTUnwrap(model.mockChatService)
+        let stored = try await mock.history(squadId: ChatSeed.squadId)
+        XCTAssertNotNil(stored.first { $0.id == mine }?.deletedAt, "The server row is unsent, not just this screen")
+        XCTAssertEqual(model.chatToast, "")
+    }
+
+    func testKeepClosesTheConfirmAndChangesNothing() async {
+        let model = model(.chatPolish)
+        let mine = ChatPolishSeed.id(0x23)
+        await model.reloadChat()
+        model.askUnsend(mine)
+        model.cancelUnsend()
+        XCTAssertNil(model.unsendTarget)
+        XCTAssertEqual(model.log.entries.first { $0.id == mine }?.isUnsent, false)
+    }
+
+    func testSomeoneElsesMessageNeverOffersUnsend() async {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        model.askUnsend(ChatPolishSeed.question)
+        XCTAssertNil(model.unsendTarget)
+        await model.unsend(ChatPolishSeed.question)
+        XCTAssertEqual(model.log.entries.first { $0.id == ChatPolishSeed.question }?.isUnsent, false)
+    }
+
+    func testAFailedUnsendLeavesTheMessageAndSaysSo() async throws {
+        let model = model(.chatPolish)
+        let mine = ChatPolishSeed.id(0x23)
+        let mock = try XCTUnwrap(model.mockChatService)
+        mock.failingUnsends = 1
+        await model.reloadChat()
+        await model.confirmUnsend(mine)
+        XCTAssertEqual(model.log.entries.first { $0.id == mine }?.isUnsent, false, "No fake success")
+        XCTAssertEqual(model.chatToast, ChatUnsend.failed)
+        XCTAssertTrue(model.chatCaps.unsend, "A dropped connection doesn't hide Unsend")
+    }
+
+    func testWithout0036UnsendIsHidden() async throws {
+        let model = model(.chatPolish)
+        let mock = try XCTUnwrap(model.mockChatService)
+        mock.unsends = false
+        await model.reloadChat()
+        XCTAssertFalse(model.chatCaps.unsend)
+        let mine = try XCTUnwrap(model.log.entries.first { $0.id == ChatPolishSeed.id(0x23) })
+        XCTAssertFalse(ChatAction.available(for: mine, repliesAvailable: true, unsendAvailable: model.chatCaps.unsend, mine: true).contains(.unsend))
+        model.askUnsend(mine.id)
+        XCTAssertNil(model.unsendTarget)
+        XCTAssertEqual(model.chatToast, ChatUnsend.unavailable)
+    }
+
+    func testSomeoneElseUnsendingReachesThisScreenAndItsReactionsGo() async throws {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        XCTAssertTrue(model.board.marks.contains { $0.messageId == ChatPolishSeed.question }, "The seed has reactions on it")
+        let mock = try XCTUnwrap(model.mockChatService)
+        mock.remoteUnsend(ChatPolishSeed.question)
+        await model.pollNow()
+        XCTAssertEqual(model.log.entries.first { $0.id == ChatPolishSeed.question }?.isUnsent, true)
+        XCTAssertFalse(model.board.marks.contains { $0.messageId == ChatPolishSeed.question })
+    }
+
+    func testTypingShowsOthersExpiresAndNeverShowsYou() async throws {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        let alex = try XCTUnwrap(model.squad?.members.first { $0.displayName == "Alex" }?.id)
+        let viewer = try XCTUnwrap(model.chatViewerId)
+        let now = Date()
+        model.typingChannelChanged(true)
+        model.typingReceived(userId: viewer, typing: true, now: now)
+        model.typingReceived(userId: UUID(), typing: true, now: now)
+        XCTAssertEqual(model.typingNames(now: now), [], "Not you, and not someone outside the group")
+        model.typingReceived(userId: alex, typing: true, now: now)
+        XCTAssertEqual(model.typingNames(now: now.addingTimeInterval(4)), ["Alex"])
+        XCTAssertEqual(model.typingNames(now: now.addingTimeInterval(5)), [], "Gone about 5 s after the last signal")
+        model.typingChannelChanged(false)
+        XCTAssertEqual(model.typingNames(now: now), [], "The channel going away clears the line silently")
+    }
+
+    func testYourTypingIsThrottledAndStopsOnSend() async {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        let now = Date()
+        model.draft = "h"
+        model.draftEdited(now: now)
+        XCTAssertEqual(model.typingSignals, [], "Nothing goes out without the channel")
+        model.typingChannelChanged(true)
+        model.draft = "he"
+        model.draftEdited(now: now)
+        model.draft = "hey"
+        model.draftEdited(now: now.addingTimeInterval(1))
+        XCTAssertEqual(model.typingSignals, [true])
+        model.draft = "hey all"
+        model.draftEdited(now: now.addingTimeInterval(3.1))
+        XCTAssertEqual(model.typingSignals, [true, true])
+        await model.send()
+        XCTAssertEqual(model.typingSignals, [true, true, false], "Sending says stop")
+        model.typingStopped()
+        XCTAssertEqual(model.typingSignals, [true, true, false], "Only one stop")
+    }
+
+    func testLinksOpenInSafariOrTheSystemAndNothingElseOpens() async {
+        let model = model(.chatPolish)
+        var handed: [URL] = []
+        model.openSystemURL = { handed.append($0) }
+        model.openLink(URL(string: "https://www.callofduty.com/patchnotes")!)
+        XCTAssertEqual(model.safariLink?.url.absoluteString, "https://www.callofduty.com/patchnotes")
+        model.safariLink = nil
+        model.openLink(URL(string: "mailto:sam@example.com")!)
+        model.openLink(URL(string: "tel:5551234567")!)
+        XCTAssertEqual(handed.map(\.absoluteString), ["mailto:sam@example.com", "tel:5551234567"])
+        XCTAssertNil(model.safariLink)
+        model.openLink(URL(string: "javascript:alert(1)")!)
+        XCTAssertEqual(handed.count, 2)
+        XCTAssertNil(model.safariLink)
     }
 
 }

@@ -36,6 +36,11 @@ struct ChatEntry: Equatable, Identifiable {
     var bumpOfId: UUID? = nil
     /// 0035 `attachments`: the photos on a `.photo` row, in order. Empty otherwise.
     var attachments: [ChatAttachment] = []
+    /// 0036 `deleted_at`: set once the sender unsent it. Its body and photos are
+    /// gone (the server cleared them), so it draws as "Message unsent".
+    var deletedAt: Date? = nil
+
+    var isUnsent: Bool { deletedAt != nil }
 }
 
 struct ChatLog: Equatable {
@@ -109,9 +114,15 @@ struct ChatLog: Equatable {
                     updated[at].attachments = item.attachments
                 }
                 if let stamp = item.serverStamp { updated[at].serverStamp = stamp }
+                // Unsent is final: a later read that didn't select `deleted_at` (or
+                // one from before the unsend) never brings the content back.
+                if let gone = item.deletedAt ?? updated[at].deletedAt {
+                    updated[at] = ChatLog.unsent(updated[at], at: gone)
+                }
             } else {
                 var stored = item
                 stored.delivery = .sent
+                if let gone = item.deletedAt { stored = ChatLog.unsent(stored, at: gone) }
                 index[item.id] = updated.count
                 updated.append(stored)
             }
@@ -145,6 +156,26 @@ struct ChatLog: Equatable {
 
     mutating func remove(id: UUID) {
         entries.removeAll { $0.id == id }
+    }
+
+    /// Unsend confirmed by the server (or seen in a read or realtime update):
+    /// the row stays where it was and becomes a placeholder. Idempotent.
+    mutating func markUnsent(id: UUID, at date: Date) {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        let gone = entries[index].deletedAt ?? date
+        entries[index] = Self.unsent(entries[index], at: gone)
+    }
+
+    /// The entry with its content dropped locally too, so nothing on this
+    /// device (copy, quote, VoiceOver, photo viewer) can still show it.
+    /// Kind and bump_of_id stay: a bump keeps its place in the bump limits.
+    static func unsent(_ entry: ChatEntry, at date: Date) -> ChatEntry {
+        var gone = entry
+        gone.deletedAt = date
+        gone.body = ""
+        gone.attachments = []
+        gone.delivery = .sent
+        return gone
     }
 
     private func isUnread(_ entry: ChatEntry) -> Bool {
@@ -376,6 +407,22 @@ enum LeaveProbe {
 enum ReadAdvance {
     /// Arriving over the socket is not the same as the reader being at the bottom.
     static func catchesUp(pinned: Bool) -> Bool { pinned }
+
+    /// Where catching up moves your read cursor, or nil to leave it alone.
+    ///
+    /// - Nothing until the chat's first load has settled the unread divider: that
+    ///   load reads your cursor from the server, and a catch-up that wrote first
+    ///   (the app turning active at launch, before the history landed) moved the
+    ///   cursor to "now", so the divider never showed and the unread messages were
+    ///   marked read unseen.
+    /// - Never past the newest message that's loaded: the cursor says what you've
+    ///   seen, and anything sent after it isn't on screen yet. Was `max(now, newest)`.
+    /// - Never behind the cursor you already have (from the server or this device).
+    static func cursor(pinned: Bool, unreadSettled: Bool, newestLoaded: Date?, current: Date?) -> Date? {
+        guard catchesUp(pinned: pinned), unreadSettled, let newestLoaded else { return nil }
+        guard let current else { return newestLoaded }
+        return max(newestLoaded, current)
+    }
 }
 
 struct ReceiptBook: Equatable {
@@ -426,6 +473,12 @@ struct ReactionBoard: Equatable {
 
     mutating func remove(_ mark: ReactionMark) {
         marks.removeAll { $0 == mark }
+    }
+
+    /// Every reaction on one message (it was unsent: 0036 deletes them too).
+    mutating func removeAll(messageId: UUID) {
+        guard marks.contains(where: { $0.messageId == messageId }) else { return }
+        marks.removeAll { $0.messageId == messageId }
     }
 
     /// One tapback per person. The same emoji removes it. A different emoji replaces it.

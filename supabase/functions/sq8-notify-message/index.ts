@@ -7,6 +7,8 @@
 // `kind` in the record a message keeps the plain "New message" banner.
 // The photo path (kind = 'photo') is not deployed, and needs 0034 + 0035 (and
 // 0033 for `kind` in the record): "<Name> sent a photo: <caption>".
+// Unsend (0036) is an UPDATE and never pushes: the trigger is AFTER INSERT, and
+// this function also ignores UPDATE/DELETE bodies and rows with deleted_at.
 // A new sq8_messages row notifies the other current members of that squad.
 // Recipients come from sq8.message_push_targets, which drops the sender.
 // A new sq8_thread_messages row (a side-thread reply, its own webhook) notifies
@@ -70,6 +72,7 @@ import {
   isGameOnWebhook,
   readGameOnRecord,
 } from "./gameon.ts";
+import { isQuietMessageChange } from "./unsend.ts";
 
 const cors = { "content-type": "application/json" };
 const cache = new AccessTokenCache();
@@ -316,6 +319,13 @@ Deno.serve(async (request) => {
     if (!record) {
       return new Response(JSON.stringify({ ok: false, reason: "bad payload" }), {
         status: 400,
+        headers: cors,
+      });
+    }
+    if (isQuietMessageChange(payload, record)) {
+      // An unsend (0036) or any other change to an existing row: never a push.
+      return new Response(JSON.stringify({ ok: true, sent: 0, reason: "not a new message" }), {
+        status: 200,
         headers: cors,
       });
     }

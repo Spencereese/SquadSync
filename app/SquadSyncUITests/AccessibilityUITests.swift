@@ -1582,6 +1582,14 @@ final class AccessibilityUITests: XCTestCase {
     /// the direction; while it isn't (a lazy row off screen), sweep toward older messages
     /// first, then toward the newest. Bounded, so it fails instead of hanging. Callers
     /// that read a frame afterwards should `guard` on the result.
+    ///
+    /// Each drag is a third of the list until the frame says to turn back; every turn
+    /// halves it (down to a twelfth). With a fixed third, a target whose centre is in
+    /// the list but covered (at AX5 the jump-to-latest pill takes the bottom trailing
+    /// corner of a short list) could hop over the uncovered band: covered low, so drag
+    /// toward newer, now too high, so drag toward older, and so on for every drag
+    /// (testMessagePolishStaysUsableAtLargeText's "unread-divider ... in 30 drags").
+    /// Smaller drags also start nearer the middle of the list, away from the pill.
     @discardableResult
     private func scrollChat(to target: XCUIElement, in app: XCUIApplication, maxDrags: Int = 30, file: StaticString = #filePath, line: UInt = #line) -> Bool {
         let list = app.scrollViews["message-list"]
@@ -1598,21 +1606,29 @@ final class AccessibilityUITests: XCTestCase {
         // that snapshot puts it on screen. Was exists + frame + list.frame per drag.
         let visible = list.frame
         var blindDrags = 0
+        var step: CGFloat = 1.0 / 3.0
+        var lastAimed: Bool?
+        var lastFrame: CGRect?
         for _ in 0..<maxDrags {
             var towardOlder = blindDrags < maxDrags / 3
             if let frame = try? target.snapshot().frame {
+                lastFrame = frame
                 // Ask isHittable only once the element is on screen in the list: on a lazy
                 // row that exists offscreen, XCUI fails the test outright ("Activation point
                 // invalid") instead of returning false.
                 if onScreen(frame, in: visible), target.isHittable { return true }
-                if !frame.isEmpty { towardOlder = frame.midY < visible.midY }
+                if !frame.isEmpty {
+                    towardOlder = frame.midY < visible.midY
+                    if let lastAimed, lastAimed != towardOlder { step = max(step / 2, 1.0 / 12.0) }
+                    lastAimed = towardOlder
+                }
             } else {
                 blindDrags += 1
             }
-            dragChat(list, towardOlder: towardOlder)
+            dragChat(list, towardOlder: towardOlder, fraction: step)
         }
         let found = (try? target.snapshot().frame).map { onScreen($0, in: list.frame) } == true && target.isHittable
-        XCTAssertTrue(found, "Couldn't scroll to \(target) in \(maxDrags) drags", file: file, line: line)
+        XCTAssertTrue(found, "Couldn't scroll to \(target) in \(maxDrags) drags (last frame \(String(describing: lastFrame)), list \(visible))", file: file, line: line)
         return found
     }
 
@@ -1622,11 +1638,12 @@ final class AccessibilityUITests: XCTestCase {
         return visible.contains(CGPoint(x: frame.midX, y: frame.midY))
     }
 
-    /// A third of the list per drag, slow so there's no fling past lazy rows. Pressed
-    /// near the trailing edge and released quickly, so it never opens a context menu.
-    private func dragChat(_ list: XCUIElement, towardOlder: Bool) {
-        let upper = list.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.33))
-        let lower = list.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.66))
+    /// `fraction` of the list per drag (a third unless scrollChat has turned back),
+    /// centred on the list, slow so there's no fling past lazy rows. Pressed near the
+    /// trailing edge and released quickly, so it never opens a context menu.
+    private func dragChat(_ list: XCUIElement, towardOlder: Bool, fraction: CGFloat = 1.0 / 3.0) {
+        let upper = list.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5 - fraction / 2))
+        let lower = list.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5 + fraction / 2))
         let (from, to) = towardOlder ? (upper, lower) : (lower, upper)
         from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
     }
@@ -2481,6 +2498,19 @@ final class AccessibilityUITests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'chat.bubble.' AND (label CONTAINS 'Photo' OR label CONTAINS 'photos')"))
     }
 
+    /// The delivery caption on this bubble's own row. `caption(_:in:)` matches any
+    /// row, and while a photo is still sending your previous message keeps its
+    /// "Sent" (it's your latest *sent* message), so an app-wide "Sent" can be that
+    /// older row and say nothing about the photo.
+    private func rowCaption(_ text: String, of bubble: XCUIElement, in app: XCUIApplication) -> XCUIElement {
+        let token = bubble.identifier.dropFirst("chat.bubble.".count).split(separator: ".").first.map(String.init) ?? ""
+        return element("message-row-" + token, in: app)
+            .descendants(matching: .any)
+            .matching(identifier: "delivery-caption")
+            .matching(NSPredicate(format: "label == %@", text))
+            .firstMatch
+    }
+
     /// Taps the photos in a photo bubble, near the top: below them is the caption,
     /// whose tap selects the message instead of opening the viewer.
     private func tapPhoto(_ bubble: XCUIElement) {
@@ -2524,7 +2554,7 @@ final class AccessibilityUITests: XCTestCase {
         let sent = photoBubbles(in: app).firstMatch
         XCTAssertTrue(sent.waitForExistence(timeout: 10), "No photo bubble after Send")
         XCTAssertTrue(sent.label.contains("2 photos, New loadout"), sent.label)
-        XCTAssertTrue(caption("Sent", in: app).waitForExistence(timeout: 10), "The photo didn't say Sent")
+        XCTAssertTrue(rowCaption("Sent", of: sent, in: app).waitForExistence(timeout: 10), "The photo didn't say Sent")
         XCTAssertEqual(photoBubbles(in: app).count, 1)
         XCTAssertFalse(element("photo-tray", in: app).exists, "The tray stayed after Send")
         XCTAssertTrue(app.textFields["Message"].exists, "The composer didn't go back to Message")
@@ -2549,9 +2579,13 @@ final class AccessibilityUITests: XCTestCase {
         let progress = element("photo-upload-progress", in: app)
         XCTAssertTrue(progress.waitForExistence(timeout: 5), "No upload progress")
         XCTAssertTrue(waitForLabel(progress, "label BEGINSWITH 'Uploading'"), progress.label)
-        XCTAssertTrue(photoBubbles(in: app).firstMatch.exists, "The bubble shows while uploading")
+        let bubble = photoBubbles(in: app).firstMatch
+        XCTAssertTrue(bubble.exists, "The bubble shows while uploading")
         XCTAssertTrue(waitForLabel(progress, "value == '33%' OR value == '67%'", timeout: 8), "Progress didn't move: \(progress.value ?? "nil")")
-        XCTAssertTrue(caption("Sent", in: app).waitForExistence(timeout: 15), "It never finished")
+        // The photo's own row: "Bringing Jordan too…" keeps its "Sent" (your latest
+        // sent message until the photo lands) the whole time the photo uploads. Its
+        // status line is one element, so once it says Sent the progress is gone.
+        XCTAssertTrue(rowCaption("Sent", of: bubble, in: app).waitForExistence(timeout: 15), "It never finished")
         XCTAssertFalse(progress.exists, "Progress stayed after Sent")
         XCTAssertEqual(photoBubbles(in: app).count, 1)
     }
@@ -2567,7 +2601,7 @@ final class AccessibilityUITests: XCTestCase {
         XCTAssertTrue(retry.waitForExistence(timeout: 5))
         assertHitSize(retry.frame.height, "Retry is too short to hit")
         retry.tap()
-        XCTAssertTrue(caption("Sent", in: app).waitForExistence(timeout: 10), "The retried photo didn't say Sent")
+        XCTAssertTrue(rowCaption("Sent", of: photoBubbles(in: app).firstMatch, in: app).waitForExistence(timeout: 10), "The retried photo didn't say Sent")
         XCTAssertFalse(caption("Not delivered", in: app).exists)
         XCTAssertEqual(photoBubbles(in: app).count, 1, "Retry made a second photo bubble")
     }
@@ -3067,5 +3101,254 @@ struct StepClock {
 
     func total() {
         print(String(format: "[ui-timing] %@ total %.2fs", name, Date().timeIntervalSince(started)))
+    }
+}
+
+// MARK: Chat polish D (typing, unsend, links)
+//
+// Launch arguments (mock backend, DEBUG only):
+//   -mock-typing alex,jordan,sam,casey,me   who types (me checks you're never shown)
+//   -mock-typing-for <s>                    how long they keep refreshing (default 4)
+//   -mock-typing-down                       the private typing channel is refused
+//   -mock-no-unsend                         a server without 0036
+//   -mock-unsend-fails <n>                  the next n unsends drop
+//   -mock-remote-unsend <s>                 Alex unsends "Who's on tonight?" after s seconds
+//   -mock-link-seed                         Jordan's message with links is the newest
+//   -mock-capture-links                     a tapped link is announced, not opened
+extension AccessibilityUITests {
+    private var typingIndicator: String { "typing-indicator" }
+
+    /// A bubble whatever its traits (an unsent placeholder isn't a button).
+    private func anyBubble(_ rowIdentifier: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat.bubble.\(String(rowIdentifier.dropFirst("message-row-".count))).")).firstMatch
+    }
+
+    private func unsendFromLongPress(_ target: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        target.press(forDuration: 1.2)
+        let unsend = app.buttons["Unsend"]
+        guard unsend.waitForExistence(timeout: 5) else {
+            XCTFail("Long-press had no Unsend", file: file, line: line)
+            return false
+        }
+        unsend.tap()
+        return true
+    }
+
+    private func unsendAlert(_ app: XCUIApplication) -> XCUIElement {
+        app.alerts["Unsend this message?"]
+    }
+
+    // Typing
+
+    func testSomeoneTypingShowsAboveTheComposerAndExpires() {
+        let app = launchChat("chatPolish", extra: ["-mock-typing", "alex", "-mock-typing-for", "2"])
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let indicator = element(typingIndicator, in: app)
+        XCTAssertTrue(indicator.waitForExistence(timeout: 10), "No typing line")
+        XCTAssertEqual(indicator.label, "Alex is typing")
+        // Alex goes quiet without a stop signal: the line clears about 5 s later.
+        XCTAssertTrue(waitUntil(timeout: 15) { !indicator.exists }, "The typing line never expired")
+    }
+
+    func testTwoTypersAreNamedAndMoreAreSeveral() {
+        let two = launchChat("chatPolish", extra: ["-mock-typing", "alex,sam", "-mock-typing-for", "20"])
+        let pair = element(typingIndicator, in: two)
+        XCTAssertTrue(pair.waitForExistence(timeout: 15))
+        XCTAssertEqual(pair.label, "Alex and Sam are typing")
+        two.terminate()
+        let many = launchChat("chatPolish", extra: ["-mock-typing", "alex,jordan,sam", "-mock-typing-for", "20"])
+        let several = element(typingIndicator, in: many)
+        XCTAssertTrue(several.waitForExistence(timeout: 15))
+        XCTAssertEqual(several.label, "Several people are typing")
+    }
+
+    func testYouAreNeverShownAsTyping() {
+        let app = launchChat("chatPolish", extra: ["-mock-typing", "me", "-mock-typing-for", "20"])
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        RunLoop.current.run(until: Date().addingTimeInterval(4))
+        XCTAssertFalse(element(typingIndicator, in: app).exists, "Your own signal showed")
+        app.terminate()
+        let mixed = launchChat("chatPolish", extra: ["-mock-typing", "me,alex", "-mock-typing-for", "20"])
+        let indicator = element(typingIndicator, in: mixed)
+        XCTAssertTrue(indicator.waitForExistence(timeout: 15))
+        XCTAssertEqual(indicator.label, "Alex is typing", "Only Alex, never you")
+    }
+
+    func testWithoutTheTypingChannelTheChatWorksAndSaysNothing() {
+        let app = launchChat("chatPolish", extra: ["-mock-typing-down"])
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let field = app.textFields["Message"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("still works")
+        app.buttons["send-message"].tap()
+        XCTAssertTrue(caption("Sent", in: app).waitForExistence(timeout: 5), "Sending broke without typing")
+        XCTAssertFalse(element(typingIndicator, in: app).exists)
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "chat-toast").firstMatch.exists, "The missing channel showed a message")
+    }
+
+    func testTheTypingLineFitsAtLargeTextWithReduceMotion() {
+        let app = launchChat("chatPolish", largeText: true, extra: ["-reduceMotion", "-mock-typing", "alex,sam", "-mock-typing-for", "20"])
+        let indicator = element(typingIndicator, in: app)
+        XCTAssertTrue(indicator.waitForExistence(timeout: 15))
+        XCTAssertEqual(indicator.label, "Alex and Sam are typing")
+        let width = app.windows.firstMatch.frame.width
+        XCTAssertGreaterThanOrEqual(indicator.frame.minX, 0)
+        XCTAssertLessThanOrEqual(indicator.frame.maxX, width + 1, "The typing line runs off screen at AX5: \(indicator.frame)")
+        XCTAssertTrue(app.buttons["send-message"].isHittable, "The typing line pushed Send away")
+    }
+
+    // Unsend
+
+    func testUnsendAsksThenLeavesYouUnsentAMessage() {
+        let app = launchChat("chatPolish")
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let mine = bubble(Polish.mineFirst, in: app)
+        guard scrollChat(to: mine, in: app) else { return }
+        guard unsendFromLongPress(mine, in: app) else { return }
+        let alert = unsendAlert(app)
+        XCTAssertTrue(alert.waitForExistence(timeout: 5), "Unsend didn't ask first")
+        XCTAssertTrue(alert.buttons["Keep"].exists)
+        alert.buttons["Unsend"].tap()
+        let placeholder = anyBubble(Polish.mineFirst, in: app)
+        XCTAssertTrue(waitUntil(timeout: 5) { placeholder.label.contains("You unsent a message") }, "No placeholder: \(placeholder.label)")
+        XCTAssertEqual(placeholder.value as? String, "unsent-placeholder")
+        XCTAssertFalse(placeholder.label.contains("Count me in"), "The text is still read out")
+        // No menu on a placeholder.
+        placeholder.press(forDuration: 1.2)
+        XCTAssertFalse(app.buttons["Copy"].waitForExistence(timeout: 2), "An unsent message still has a menu")
+    }
+
+    func testKeepLeavesTheMessage() {
+        let app = launchChat("chatPolish")
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let mine = bubble(Polish.mineFirst, in: app)
+        guard scrollChat(to: mine, in: app) else { return }
+        let before = mine.label
+        guard unsendFromLongPress(mine, in: app) else { return }
+        let alert = unsendAlert(app)
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["Keep"].tap()
+        XCTAssertTrue(waitUntil(timeout: 3) { !alert.exists })
+        XCTAssertEqual(mine.label, before)
+    }
+
+    func testSomeoneElseUnsendingShowsMessageUnsentLiveAndInTheReply() {
+        let app = launchChat("chatPolish", extra: ["-mock-remote-unsend", "4", "-mock-bump-seed"])
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let question = anyBubble(Polish.question, in: app)
+        guard scrollChat(to: question, in: app) else { return }
+        XCTAssertTrue(question.label.contains("Who's on tonight?"))
+        XCTAssertTrue(waitUntil(timeout: 15) { question.label.contains("Message unsent") }, "Alex's unsend never arrived: \(question.label)")
+        XCTAssertFalse(question.label.contains("Who's on tonight?"))
+        XCTAssertFalse(question.label.contains("You unsent"), "Someone else's reads Message unsent, not You")
+        XCTAssertFalse(element(Polish.question, in: app).descendants(matching: .any)[Polish.thumbs].exists, "Its reactions are still showing")
+        // Sam's reply quoted it; the quote now says so too.
+        let reply = element(Polish.reply, in: app)
+        guard scrollChat(to: reply, in: app) else { return }
+        let quoted = reply.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Message unsent")).firstMatch
+        XCTAssertTrue(quoted.waitForExistence(timeout: 5), "The reply still quotes the unsent text")
+        XCTAssertEqual(reply.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Who's on tonight?")).count, 0)
+        // Alex's bump of it, too.
+        let card = bumpCards(in: app).firstMatch
+        guard scrollChat(to: card, in: app) else { return }
+        XCTAssertTrue(card.label.contains("Message unsent"), card.label)
+        XCTAssertFalse(card.label.contains("Who's on tonight?"), card.label)
+    }
+
+    func testAFailedUnsendKeepsTheMessageAndSaysWhy() {
+        let app = launchChat("chatPolish", extra: ["-mock-unsend-fails", "1"])
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let mine = bubble(Polish.mineFirst, in: app)
+        guard scrollChat(to: mine, in: app) else { return }
+        let before = mine.label
+        guard unsendFromLongPress(mine, in: app) else { return }
+        let alert = unsendAlert(app)
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["Unsend"].tap()
+        XCTAssertTrue(chatToast("Couldn't unsend. Check your connection and try again.", in: app).waitForExistence(timeout: 5), "A failed unsend said nothing")
+        XCTAssertEqual(bubble(Polish.mineFirst, in: app).label, before, "A failed unsend changed the message")
+    }
+
+    func testWithoutUnsendOnTheServerTheMenuHasNoUnsend() {
+        let app = launchChat("chatPolish", extra: ["-mock-no-unsend"])
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let mine = bubble(Polish.mineFirst, in: app)
+        guard scrollChat(to: mine, in: app) else { return }
+        mine.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Copy"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Unsend"].exists, "Unsend offered without 0036")
+    }
+
+    func testSomeoneElsesMessageHasNoUnsend() {
+        let app = launchChat("chatPolish")
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let question = bubble(Polish.question, in: app)
+        guard scrollChat(to: question, in: app) else { return }
+        question.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Copy"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Unsend"].exists, "Unsend offered on Alex's message")
+    }
+
+    func testYourOwnBumpCanBeUnsent() {
+        let app = launchChat("chatPolish")
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        guard bumpFromLongPress(Polish.question, in: app) else { return }
+        let card = bumpCards(in: app).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertTrue(caption("Sent", in: app).waitForExistence(timeout: 5))
+        guard unsendFromLongPress(card, in: app) else { return }
+        let alert = unsendAlert(app)
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["Unsend"].tap()
+        XCTAssertTrue(waitUntil(timeout: 5) { bumpCards(in: app).count == 0 }, "The unsent bump still shows its card")
+        let placeholder = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "You unsent a message")).firstMatch
+        XCTAssertTrue(placeholder.waitForExistence(timeout: 5))
+    }
+
+    func testUnsentPlaceholderFitsAtLargeText() {
+        let app = launchChat("chatPolish", largeText: true, extra: ["-mock-remote-unsend", "2"])
+        let question = anyBubble(Polish.question, in: app)
+        XCTAssertTrue(question.waitForExistence(timeout: 15))
+        XCTAssertTrue(waitUntil(timeout: 15) { question.label.contains("Message unsent") })
+        guard scrollChat(to: question, in: app) else { return }
+        let width = app.windows.firstMatch.frame.width
+        XCTAssertGreaterThanOrEqual(question.frame.minX, 0)
+        XCTAssertLessThanOrEqual(question.frame.maxX, width + 1, "The placeholder runs off screen at AX5: \(question.frame)")
+        assertHitTarget(question, "The unsent placeholder")
+    }
+
+    // Links
+
+    func testLinksAreTappableLinksWithTheRealHost() {
+        let app = launchChat("chatPolish", extra: ["-mock-link-seed", "-mock-capture-links"])
+        let links = app.descendants(matching: .any).matching(identifier: "message-link")
+        XCTAssertTrue(links.firstMatch.waitForExistence(timeout: 15), "No link buttons")
+        XCTAssertEqual(links.count, 3, "Three cards at most per message")
+        XCTAssertEqual(links.element(boundBy: 0).label, "Link, callofduty.com")
+        XCTAssertEqual(links.element(boundBy: 1).label, "Link, discord.gg")
+        XCTAssertEqual(links.element(boundBy: 2).label, "Email, sam@example.com")
+        let first = links.element(boundBy: 0)
+        guard scrollChat(to: first, in: app) else { return }
+        assertHitTarget(first, "A link card")
+        first.tap()
+        XCTAssertTrue(chatToast("Opening https://www.callofduty.com/patchnotes", in: app).waitForExistence(timeout: 5), "Tapping the link did nothing")
+        let email = links.element(boundBy: 2)
+        guard scrollChat(to: email, in: app) else { return }
+        email.tap()
+        XCTAssertTrue(chatToast("Opening mailto:sam@example.com", in: app).waitForExistence(timeout: 5), "Tapping the email did nothing")
+    }
+
+    func testLinkCardsFitAtLargeText() {
+        let app = launchChat("chatPolish", largeText: true, extra: ["-mock-link-seed", "-mock-capture-links"])
+        let link = app.descendants(matching: .any).matching(identifier: "message-link").firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 15))
+        guard scrollChat(to: link, in: app) else { return }
+        let width = app.windows.firstMatch.frame.width
+        XCTAssertGreaterThanOrEqual(link.frame.minX, 0)
+        XCTAssertLessThanOrEqual(link.frame.maxX, width + 1, "A link card runs off screen at AX5: \(link.frame)")
+        assertHitTarget(link, "A link card at AX5")
+        XCTAssertTrue(link.isHittable)
     }
 }

@@ -265,12 +265,68 @@ final class MockChatService: ChatService {
     /// (0035's `sq8_photo_upload_missing`).
     var media: MockChatMediaService?
 
-    init(replies: Bool = true, historyDown: Bool = false, historyDelay: TimeInterval = 0, bumps: Bool = true, photos: Bool = true) {
+    /// Mock of a server without 0036 (`deleted_at`, `sq8_unsend_message`).
+    var unsends: Bool
+    /// The next this-many unsends fail as a dropped connection (UI tests:
+    /// `-mock-unsend-fails <n>`), so the bubble stays and nothing fakes success.
+    var failingUnsends = 0
+    /// Who the mock server thinks is calling, for 0036's sender check.
+    var callerId: UUID?
+    /// Unsends the server accepted (tests).
+    private(set) var unsendCalls = 0
+
+    init(replies: Bool = true, historyDown: Bool = false, historyDelay: TimeInterval = 0, bumps: Bool = true, photos: Bool = true, unsends: Bool = true) {
         self.replies = replies
         self.historyDown = historyDown
         self.historyDelay = historyDelay
         self.bumps = bumps
         self.photos = photos
+        self.unsends = unsends
+    }
+
+    func unsendAvailable() async -> Bool { unsends }
+
+    /// 0036's RPC, with the same checks in the same order and the same error text.
+    func unsend(squadId: UUID, messageId: UUID) async throws -> Date {
+        try failIfOffline()
+        guard unsends else { throw BackendFailure.notSetUp(.messages) }
+        if failingUnsends > 0 {
+            failingUnsends -= 1
+            throw BackendFailure.reconnecting
+        }
+        guard let index = stored.firstIndex(where: { $0.id == messageId && $0.squadId == squadId }) else {
+            throw BackendFailure.rejected("sq8_unsend_not_found")
+        }
+        if let callerId, stored[index].senderId != callerId {
+            throw BackendFailure.rejected("sq8_unsend_not_sender")
+        }
+        unsendCalls += 1
+        return clearStored(at: index)
+    }
+
+    /// Someone else unsends one of their messages (UI tests: `-mock-remote-unsend`).
+    /// The next poll reads the cleared row, as a realtime UPDATE would bring it.
+    @discardableResult
+    func remoteUnsend(_ messageId: UUID) -> Date? {
+        guard let index = stored.firstIndex(where: { $0.id == messageId }) else { return nil }
+        return clearStored(at: index)
+    }
+
+    /// What the RPC does to the row and to what quotes it. Idempotent.
+    private func clearStored(at index: Int) -> Date {
+        if let gone = stored[index].deletedAt { return gone }
+        let gone = now()
+        let id = stored[index].id
+        stored[index].deletedAt = gone
+        stored[index].body = ChatUnsend.serverBody
+        // Kind stays (a photo row keeps kind 'photo' with an empty list, which
+        // 0035's shape check allows), like the RPC.
+        stored[index].attachments = []
+        for other in stored.indices where stored[other].kind == .bump && stored[other].bumpOfId == id {
+            stored[other].body = ChatUnsend.serverBumpBody
+        }
+        reactionMarks.removeAll { $0.messageId == id }
+        return gone
     }
 
     func repliesAvailable() async -> Bool { replies }
@@ -316,6 +372,8 @@ final class MockChatService: ChatService {
             throw BackendFailure.rejected("sq8_bump_original_missing")
         }
         if original.kind == .bump { throw BackendFailure.rejected("sq8_bump_of_bump") }
+        // 0036: an unsent message reads as gone.
+        if original.deletedAt != nil { throw BackendFailure.rejected("sq8_bump_original_missing") }
         let clock = now()
         let bumpsSoFar = stored.filter { $0.kind == .bump }
         if bumpsSoFar.contains(where: { $0.senderId == message.senderId && $0.sentAt > clock.addingTimeInterval(-60) }) {
@@ -438,6 +496,10 @@ final class MockChatService: ChatService {
 
     func setReaction(squadId: UUID, messageId: UUID, userId: UUID, emoji: String, active: Bool) async throws {
         if active {
+            // 0036: nothing to react to once it's unsent.
+            if unsends, stored.contains(where: { $0.id == messageId && $0.deletedAt != nil }) {
+                throw BackendFailure.rejected("sq8_message_unsent")
+            }
             reactionMarks.removeAll { $0.messageId == messageId && $0.userId == userId }
             reactionMarks.append(ReactionMark(messageId: messageId, userId: userId, emoji: emoji))
         } else {
@@ -713,6 +775,15 @@ enum ChatPolishSeed {
         ]
     }
 
+    /// `-mock-link-seed`: Jordan's message with a web link, a bare domain, an
+    /// email address and a phone number, the newest message.
+    static let linkMessage = id(0x60)
+    static let linkBody = "Patch notes: https://www.callofduty.com/patchnotes, lobby on discord.gg/friday. Email sam@example.com or call (555) 123-4567."
+
+    static func links(squadId: UUID, now: Date) -> RemoteMessage {
+        RemoteMessage(id: linkMessage, squadId: squadId, senderId: SpotSeed.jordan, body: linkBody, sentAt: now.addingTimeInterval(-1))
+    }
+
     static let warmUps = 10
 
     struct Thread {
@@ -781,5 +852,84 @@ enum ChatPolishSeed {
             ReactionMark(messageId: question, userId: SpotSeed.alex, emoji: "🔥")
         ]
         return Thread(messages: messages, reads: reads, reactions: reactions)
+    }
+}
+
+/// The mock backend's typing channel (no socket). UI tests script who else is
+/// typing with launch arguments; see `MockTypingChannel.fromLaunch`.
+@MainActor
+final class MockTypingChannel {
+    var onTyping: (UUID, Bool) -> Void = { _, _ in }
+    var onAvailable: (Bool) -> Void = { _ in }
+    /// A channel that never joins (no 0037 on the server, or Realtime down).
+    let down: Bool
+    /// Who "types", in order. Each sends a start every 2 s for `duration`, then
+    /// goes quiet without a stop, so the others' indicator has to expire.
+    let typers: [UUID]
+    let duration: TimeInterval
+    let startDelay: TimeInterval
+    /// What this device sent (true = typing), for tests.
+    private(set) var sent: [Bool] = []
+    private var task: Task<Void, Never>?
+
+    init(down: Bool = false, typers: [UUID] = [], duration: TimeInterval = 4, startDelay: TimeInterval = 1) {
+        self.down = down
+        self.typers = typers
+        self.duration = duration
+        self.startDelay = startDelay
+    }
+
+    /// `-mock-typing alex,jordan,sam,casey,me` (who types; `me` checks you're never
+    /// shown), `-mock-typing-for <s>` (how long they keep refreshing, default 4),
+    /// `-mock-typing-down` (the channel is refused). Nil without any of them.
+    static func fromLaunch(_ arguments: [String], viewerId: UUID) -> MockTypingChannel? {
+        func flag(_ name: String) -> String? {
+            guard let index = arguments.firstIndex(of: name), index + 1 < arguments.count else { return nil }
+            return arguments[index + 1]
+        }
+        let down = arguments.contains("-mock-typing-down")
+        let names = flag("-mock-typing")
+        guard down || names != nil else { return nil }
+        let ids: [UUID] = (names ?? "").split(separator: ",").compactMap { name in
+            switch name.trimmingCharacters(in: .whitespaces).lowercased() {
+            case "alex": SpotSeed.alex
+            case "jordan": SpotSeed.jordan
+            case "sam": SpotSeed.sam
+            case "casey": SpotSeed.casey
+            case "me": viewerId
+            default: nil
+            }
+        }
+        let duration = Double(flag("-mock-typing-for") ?? "") ?? 4
+        return MockTypingChannel(down: down, typers: ids, duration: duration)
+    }
+
+    func start() {
+        onAvailable(!down)
+        guard !down, !typers.isEmpty else { return }
+        task?.cancel()
+        let typers = self.typers
+        let duration = self.duration
+        let delay = self.startDelay
+        task = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            var elapsed: TimeInterval = 0
+            while !Task.isCancelled {
+                for id in typers { self?.onTyping(id, true) }
+                if elapsed >= duration { return }
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                elapsed += 2
+            }
+        }
+    }
+
+    func send(userId: UUID, typing: Bool) {
+        guard !down else { return }
+        sent.append(typing)
+    }
+
+    func stop() {
+        task?.cancel()
+        task = nil
     }
 }

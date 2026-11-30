@@ -81,6 +81,32 @@ final class LiveSessionModel {
     var chatCaps = ChatCapabilities.unknown
     /// The message the composer is replying to.
     var replyingTo: UUID?
+    // Typing (ChatTyping.swift; 0037's private broadcast channel, no table).
+    /// Who else is typing, by when their latest signal came in.
+    var typingBoard = TypingBoard()
+    /// The typing channel joined, so this device's signals go out. False on a
+    /// server without 0037 or when Realtime refuses it; the chat doesn't change.
+    var typingAvailable = false
+    @ObservationIgnored private var typingSender = TypingSender()
+    @ObservationIgnored private var typingExpiry: Task<Void, Never>?
+    /// Mock only: the scripted typing channel (`-mock-typing …`).
+    @ObservationIgnored private(set) var mockTyping: MockTypingChannel?
+    /// Signals this device sent (true = typing). Read by tests; no view reads it.
+    @ObservationIgnored private(set) var typingSignals: [Bool] = []
+    // Unsend (ChatUnsend.swift, 0036).
+    /// The message whose Unsend is waiting on the confirm dialog.
+    var unsendTarget: UUID?
+    /// Unsends on their way to the server.
+    var unsending: Set<UUID> = []
+    // Links (ChatLinks.swift).
+    /// A web link open in the in-app Safari view.
+    var safariLink: ChatSafariTarget?
+    /// Hands mailto/tel links to the system. Tests swap it out.
+    @ObservationIgnored var openSystemURL: (URL) -> Void = { UIApplication.shared.open($0) }
+    /// DEBUG `-mock-capture-links`: links are recorded and announced instead of opened.
+    @ObservationIgnored private(set) var capturesLinks = false
+    /// The last link tapped (tests, and the capture toast).
+    private(set) var lastOpenedLink: URL?
     // Photos (ChatPhotos.swift, 0034 + 0035).
     /// Picked photos, already downscaled and re-encoded, waiting in the tray over the composer.
     var photoDrafts: [ChatPhotoEncoded] = []
@@ -353,8 +379,16 @@ final class LiveSessionModel {
                 // UI tests: `-mock-no-bumps` is a server without 0032, so Bump stays hidden.
                 bumps: !arguments.contains("-mock-no-bumps"),
                 // UI tests: `-mock-no-photos` is a server without 0035, so Add photos stays hidden.
-                photos: !arguments.contains("-mock-no-photos")
+                photos: !arguments.contains("-mock-no-photos"),
+                // UI tests: `-mock-no-unsend` is a server without 0036, so Unsend stays hidden.
+                unsends: !arguments.contains("-mock-no-unsend")
             )
+            // UI tests: `-mock-unsend-fails <n>` drops the next n unsends.
+            chat.failingUnsends = Int(LaunchOptions.flag("-mock-unsend-fails", in: arguments) ?? "") ?? 0
+            chat.callerId = session.userId
+            #if DEBUG
+            self.capturesLinks = arguments.contains("-mock-capture-links")
+            #endif
             // UI tests: `-mock-no-photo-bucket` (no 0034), `-mock-photo-upload-delay <s>`
             // (each upload takes that long), `-mock-photo-fail-uploads <n>` (the next n
             // uploads drop), `-mock-photo-downloads-down` (photos in the thread don't load).
@@ -463,6 +497,11 @@ final class LiveSessionModel {
                                 media.seed(ChatPhotoSamples.jpeg(width: attachment.width, height: attachment.height, hue: Double(index) * 0.27 + 0.1), at: attachment.path)
                             }
                         }
+                    }
+                    // UI tests: `-mock-link-seed` adds Jordan's message with a web
+                    // link, an email address and a phone number as the newest.
+                    if arguments.contains("-mock-link-seed") {
+                        chat.seed(ChatPolishSeed.links(squadId: seeded.id, now: Date()))
                     }
                     for read in thread.reads { chat.seedRead(userId: read.userId, at: read.lastReadAt) }
                     for mark in thread.reactions { chat.seedReaction(mark) }
@@ -1163,6 +1202,8 @@ final class LiveSessionModel {
 
     func tap(_ reaction: Tapback, on id: UUID) async {
         guard let squad, let session = try? requiredSession() else { return }
+        // Nothing to react to once it's unsent.
+        if log.entries.contains(where: { $0.id == id && $0.isUnsent }) { return }
         let emoji = SquadReaction.emoji(for: reaction)
         let changes = board.toggle(messageId: id, userId: session.userId, emoji: emoji)
         do {
@@ -1896,6 +1937,7 @@ final class LiveSessionModel {
         outbox.add(OutboxItem(message))
         followSend = id
         draft = ""
+        typingStopped()
         replyingTo = nil
         unreadMarker.clear()
         await deliver(message, session: session)
@@ -2011,6 +2053,7 @@ final class LiveSessionModel {
         photoUploads[id] = ChatPhotoUpload(phase: .uploading, total: attachments.count)
         followSend = id
         draft = ""
+        typingStopped()
         photoDrafts = []
         replyingTo = nil
         unreadMarker.clear()
@@ -2132,9 +2175,228 @@ final class LiveSessionModel {
         }
     }
 
+    // MARK: Unsend (0036)
+
+    /// Long-press Unsend: opens the confirm, never unsends straight away.
+    func askUnsend(_ id: UUID) {
+        guard chatCaps.unsend else {
+            showToast(ChatUnsend.unavailable)
+            return
+        }
+        guard let entry = log.entries.first(where: { $0.id == id }),
+              ChatUnsend.canUnsend(entry, viewerId: chatViewerId) else { return }
+        unsendTarget = id
+    }
+
+    func cancelUnsend() {
+        unsendTarget = nil
+    }
+
+    /// The confirm's Unsend. Takes the id the dialog was showing, because the
+    /// dialog closing can clear `unsendTarget` before this task runs.
+    func confirmUnsend(_ id: UUID? = nil) async {
+        guard let id = id ?? unsendTarget else { return }
+        unsendTarget = nil
+        await unsend(id)
+    }
+
+    /// Asks the server to unsend, and changes the bubble only once it said yes,
+    /// so a failure never looks like success: the message stays as it was and a
+    /// short line says why. Everyone else's copy changes through realtime (the
+    /// row's UPDATE) or the next poll.
+    func unsend(_ id: UUID) async {
+        guard chatCaps.unsend, let squad, !unsending.contains(id) else { return }
+        guard let entry = log.entries.first(where: { $0.id == id }),
+              ChatUnsend.canUnsend(entry, viewerId: chatViewerId) else { return }
+        let session: AuthSession
+        do {
+            session = try requiredSession()
+        } catch {
+            status = (error as? SessionStoreError)?.message ?? "Session restore failed. \(error)"
+            return
+        }
+        unsending.insert(id)
+        defer { unsending.remove(id) }
+        do {
+            let stamp = try await chatService(session).unsend(squadId: squad.id, messageId: id)
+            unsentLocally(id, at: stamp)
+            connectionProven()
+        } catch {
+            if RequestNoise.isCancellation(error) { return }
+            if let failure = error as? BackendFailure, case .sessionEnded = failure {
+                handleSessionError(error)
+                return
+            }
+            if let refusal = ChatUnsend.refusal(error) {
+                if refusal == .unavailable { chatCaps.unsend = false }
+                showToast(refusal.text)
+            } else {
+                showToast(ChatUnsend.failed)
+            }
+        }
+    }
+
+    /// One message became a placeholder (yours, or anyone's through a read):
+    /// nothing on this device keeps showing it.
+    private func unsentLocally(_ id: UUID, at stamp: Date) {
+        log.markUnsent(id: id, at: stamp)
+        board.removeAll(messageId: id)
+        if replyingTo == id { replyingTo = nil }
+        if photoViewer?.messageId == id { photoViewer = nil }
+        if selectedMessage == id {
+            selectedMessage = nil
+            reacting = false
+        }
+        if unsendTarget == id { unsendTarget = nil }
+    }
+
+    /// After a read or realtime update: the same clean-up for anything that
+    /// arrived unsent (someone else unsent it, or you did on another device).
+    private func settleUnsent(_ ids: [UUID]) {
+        for id in ids {
+            guard let entry = log.entries.first(where: { $0.id == id }), let stamp = entry.deletedAt else { continue }
+            unsentLocally(id, at: stamp)
+        }
+    }
+
+    // MARK: Typing (0037)
+
+    /// The composer's text changed because the person edited it. Sends a start
+    /// at most every 3 s while they type, and a stop once it's empty.
+    func draftEdited(now: Date = Date()) {
+        guard let signal = typingSender.edited(draft, now: now, channelUp: canSendTyping) else { return }
+        emitTyping(signal == .start)
+    }
+
+    /// Whether a typing signal would really go out right now.
+    private var canSendTyping: Bool { typingAvailable && chatViewerId != nil }
+
+    /// Send, background, leaving the chat: one stop if a start went out.
+    func typingStopped() {
+        guard let signal = typingSender.stop() else { return }
+        emitTyping(signal == .start)
+    }
+
+    private func emitTyping(_ typing: Bool) {
+        guard canSendTyping, let me = chatViewerId else { return }
+        typingSignals.append(typing)
+        if let mockTyping {
+            mockTyping.send(userId: me, typing: typing)
+        } else {
+            realtime?.sendTyping(userId: me, typing: typing)
+        }
+    }
+
+    /// Someone's signal. Ignored for you and for anyone not in the roster.
+    func typingReceived(userId: UUID, typing: Bool, now: Date = Date()) {
+        guard userId != chatViewerId, squad?.members.contains(where: { $0.id == userId }) == true else { return }
+        typingBoard.receive(userId: userId, typing: typing, now: now)
+        scheduleTypingExpiry()
+    }
+
+    /// The channel joined or went away. Going away clears the line silently.
+    func typingChannelChanged(_ available: Bool) {
+        typingAvailable = available
+        if !available {
+            typingSender.channelDown()
+            typingExpiry?.cancel()
+            if !typingBoard.seen.isEmpty { typingBoard.reset() }
+        }
+    }
+
+    /// The people shown over the composer, by name, oldest signal first.
+    func typingNames(now: Date = Date()) -> [String] {
+        let members = Set((squad?.members ?? []).map(\.id))
+        return typingBoard.typers(now: now, viewerId: chatViewerId, members: members).map { senderName($0) }
+    }
+
+    /// Their message landed: they're done typing it. From a poll, only a
+    /// message written after their signal counts (a poll also re-reads old rows).
+    private func typingSettled(by entries: [ChatEntry], afterSignalOnly: Bool = false) {
+        for entry in entries {
+            guard let signal = typingBoard.seen[entry.senderId] else { continue }
+            if afterSignalOnly, entry.sentAt < signal.addingTimeInterval(-1) { continue }
+            typingBoard.messageArrived(from: entry.senderId)
+        }
+    }
+
+    /// One timer, set for the next typer to expire, so the line clears about 5 s
+    /// after their last signal without polling.
+    private func scheduleTypingExpiry() {
+        typingExpiry?.cancel()
+        guard let next = typingBoard.nextExpiry(now: Date()) else { return }
+        let wait = max(0.05, next.timeIntervalSinceNow + 0.05)
+        typingExpiry = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            self.typingBoard.prune(now: Date())
+            self.scheduleTypingExpiry()
+        }
+    }
+
+    /// Mock backend: the scripted channel from launch arguments, if any. Without
+    /// them the mock has no typing channel, like a server without 0037.
+    private func startMockTyping() {
+        guard mockTyping == nil, let me = chatViewerId else { return }
+        guard let channel = MockTypingChannel.fromLaunch(ProcessInfo.processInfo.arguments, viewerId: me) else { return }
+        channel.onTyping = { [weak self] user, typing in self?.typingReceived(userId: user, typing: typing) }
+        channel.onAvailable = { [weak self] available in self?.typingChannelChanged(available) }
+        mockTyping = channel
+        channel.start()
+    }
+
+    @ObservationIgnored private var remoteUnsendScheduled = false
+
+    /// DEBUG `-mock-remote-unsend <s>`: that many seconds after the chat starts,
+    /// Alex unsends "Who's on tonight?" on the mock server, and the chat reads it
+    /// at once, as the realtime UPDATE would bring it live.
+    private func scheduleDebugRemoteUnsend() {
+        #if DEBUG
+        guard !remoteUnsendScheduled, let chat = mockChatService,
+              let text = LaunchOptions.flag("-mock-remote-unsend", in: ProcessInfo.processInfo.arguments),
+              let delay = Double(text) else { return }
+        remoteUnsendScheduled = true
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            chat.remoteUnsend(ChatPolishSeed.question)
+            await self?.pollNow()
+        }
+        #endif
+    }
+
+    #if DEBUG
+    /// Tests: a scripted typing channel in place of the launch arguments.
+    func useMockTyping(_ channel: MockTypingChannel) {
+        mockTyping?.stop()
+        channel.onTyping = { [weak self] user, typing in self?.typingReceived(userId: user, typing: typing) }
+        channel.onAvailable = { [weak self] available in self?.typingChannelChanged(available) }
+        mockTyping = channel
+        channel.start()
+    }
+    #endif
+
+    // MARK: Links
+
+    /// A tapped link: web links in the in-app Safari view, mailto and tel to the
+    /// system, anything else refused. DEBUG `-mock-capture-links` only records it.
+    func openLink(_ url: URL) {
+        let target = ChatLinkOpen.target(for: url)
+        guard target != .refuse else { return }
+        lastOpenedLink = url
+        if capturesLinks {
+            showToast("Opening \(url.absoluteString)")
+            return
+        }
+        switch target {
+        case .safari: safariLink = ChatSafariTarget(url: url)
+        case .system: openSystemURL(url)
+        case .refuse: break
+        }
+    }
+
     /// Long-press Copy. Says so for a moment, since the clipboard shows nothing.
     func copy(_ id: UUID) {
-        guard let entry = log.entries.first(where: { $0.id == id }) else { return }
+        guard let entry = log.entries.first(where: { $0.id == id }), !entry.isUnsent else { return }
         if entry.kind == .photo {
             guard let caption = ChatPhotoCopy.caption(body: entry.body) else { return }
             copyText(caption)
@@ -2151,7 +2413,7 @@ final class LiveSessionModel {
             showToast(ChatCapabilities.repliesUnavailable)
             return
         }
-        guard log.entries.contains(where: { $0.id == id && $0.delivery == .sent }) else { return }
+        guard log.entries.contains(where: { $0.id == id && $0.delivery == .sent && !$0.isUnsent }) else { return }
         replyingTo = id
     }
 
@@ -2481,6 +2743,10 @@ final class LiveSessionModel {
         sideThreadList = SideThreadListState()
         FunctionPresence.shared.reset()
         gamesEditor = ProfileGamesEditor()
+        typingStopped()
+        typingChannelChanged(false)
+        mockTyping?.stop()
+        mockTyping = nil
         realtime?.stop()
         realtime = nil
         poll?.cancel()
@@ -2919,9 +3185,17 @@ final class LiveSessionModel {
         await openMessage(messageId)
     }
 
+    /// You're at the bottom: your read cursor moves to the newest loaded message.
+    /// Not before this squad's first load has settled the unread divider (see
+    /// `ReadAdvance.cursor`), so a catch-up racing the load can't erase it.
     func catchUp(pinned: Bool) async {
-        guard ReadAdvance.catchesUp(pinned: pinned), let squad, let session = try? requiredSession() else { return }
-        let seenAt = max(Date(), log.ordered.last?.sentAt ?? .distantPast)
+        guard let squad, loadedSquad == squad.id, let session = try? requiredSession() else { return }
+        guard let seenAt = ReadAdvance.cursor(
+            pinned: pinned,
+            unreadSettled: unreadMarker.settled,
+            newestLoaded: log.ordered.last?.sentAt,
+            current: log.lastReadAt
+        ) else { return }
         do {
             try await chatService(session).markRead(
                 squadId: squad.id,
@@ -2945,6 +3219,10 @@ final class LiveSessionModel {
             unreadMarker.reset()
             replyingTo = nil
             chatCaps = .unknown
+            unsendTarget = nil
+            unsending = []
+            typingBoard.reset()
+            typingExpiry?.cancel()
             photoDrafts = []
             photoUploads = [:]
             photoLoads = [:]
@@ -2966,7 +3244,8 @@ final class LiveSessionModel {
             chatCaps = ChatCapabilities(
                 replies: await chat.repliesAvailable(),
                 bumps: await chat.bumpsAvailable(),
-                photos: photosColumn && photosBucket
+                photos: photosColumn && photosBucket,
+                unsend: await chat.unsendAvailable()
             )
             if !chatCaps.photos { photoDrafts = [] }
             // The cursor is read first, so nothing marks the chat read between the
@@ -2975,6 +3254,7 @@ final class LiveSessionModel {
             let rows = try await chat.history(squadId: requested)
             guard HistoryMerge.accepts(requestSquad: requested, loadedSquad: loadedSquad) else { return }
             log.adopt(replacingSquad: false, history: rows.map { $0.entry() })
+            settleUnsent(rows.filter { $0.deletedAt != nil }.map(\.id))
             if !olderPagedThisSquad {
                 olderPaging.settleFirstRead(rowCount: rows.count, limit: SupabaseChatService.historyLimit)
             }
@@ -3042,9 +3322,13 @@ final class LiveSessionModel {
         guard usesSocket else {
             link = simulatesLink ? SimulatedLink.start(offline: networkFaultIsOffline) : .down
             beginPoll(session)
+            startMockTyping()
+            scheduleDebugRemoteUnsend()
             return
         }
         let client = RealtimeClient()
+        // The squad's private typing channel rides the same socket (0037).
+        client.typingEnabled = true
         client.onEvent = { [weak self] event in
             Task { await self?.handle(event, session: session) }
         }
@@ -3068,7 +3352,18 @@ final class LiveSessionModel {
             if opened { await loadChat(session) }
         case .message(let message):
             guard message.squadId == squad?.id else { return }
-            log.ingest([message.entry()])
+            let entry = message.entry()
+            log.ingest([entry])
+            // An UPDATE that unsent it (0036) arrives here too; it never pushes.
+            if message.deletedAt != nil {
+                settleUnsent([message.id])
+            } else {
+                typingSettled(by: [entry])
+            }
+        case .typing(let user, let typing):
+            typingReceived(userId: user, typing: typing)
+        case .typingChannel(let available):
+            typingChannelChanged(available)
         case .messageRemoved(let id):
             log.remove(id: id)
         case .roster:
@@ -3126,11 +3421,20 @@ final class LiveSessionModel {
             let rows = try await chatService(session).history(squadId: requested)
             guard HistoryMerge.accepts(requestSquad: requested, loadedSquad: loadedSquad) else { return }
             var merged = log
-            merged.adopt(replacingSquad: false, history: rows.map { $0.entry() })
+            let entries = rows.map { $0.entry() }
+            merged.adopt(replacingSquad: false, history: entries)
             #if DEBUG
             let changed = merged != log
             #endif
+            let newlyUnsent = rows.filter { row in
+                row.deletedAt != nil && log.entries.contains { $0.id == row.id && !$0.isUnsent }
+            }.map(\.id)
             quietly(\.log, merged)
+            if !newlyUnsent.isEmpty { settleUnsent(newlyUnsent) }
+            if !typingBoard.seen.isEmpty {
+                let recent = Date().addingTimeInterval(-TypingBoard.expiry)
+                typingSettled(by: entries.filter { $0.sentAt > recent && !$0.isUnsent }, afterSignalOnly: true)
+            }
             quietly(\.chatLoad, .loaded)
             connectionProven()
             await loadGameOns(session)
@@ -3185,7 +3489,8 @@ final class LiveSessionModel {
             refresher: tokenRefresher,
             knownReplies: chatCaps.replies ? true : nil,
             knownBumps: chatCaps.bumps ? true : nil,
-            knownPhotos: chatCaps.photos ? true : nil
+            knownPhotos: chatCaps.photos ? true : nil,
+            knownUnsend: chatCaps.unsend ? true : nil
         )
     }
 
@@ -3619,6 +3924,22 @@ struct LiveSessionView: View {
         } message: { _ in
             Text("Everyone in the group will see it's cancelled.")
         }
+        .alert(
+            ChatUnsend.confirmTitle,
+            isPresented: Binding(get: { model.unsendTarget != nil }, set: { if !$0 { model.cancelUnsend() } }),
+            presenting: model.unsendTarget
+        ) { id in
+            Button(ChatUnsend.confirmButton, role: .destructive) {
+                Task { await model.confirmUnsend(id) }
+            }
+            Button(ChatUnsend.keepButton, role: .cancel) { model.cancelUnsend() }
+        } message: { _ in
+            Text(ChatUnsend.confirmMessage)
+        }
+        .sheet(item: Binding(get: { model.safariLink }, set: { model.safariLink = $0 })) { target in
+            ChatSafariView(url: target.url)
+                .ignoresSafeArea()
+        }
         .task { await model.restore() }
         .onOpenURL { url in
             Task { await model.openInviteLink(url) }
@@ -3645,7 +3966,11 @@ struct LiveSessionView: View {
             PushCoordinator.shared.dismissToast()
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background { wentToBackground = true }
+            if phase == .background {
+                wentToBackground = true
+                // Leaving the app ends "typing…" for everyone else at once.
+                model.typingStopped()
+            }
             guard phase == .active else { return }
             let wasInBackground = wentToBackground
             wentToBackground = false
@@ -4145,6 +4470,15 @@ struct LiveSessionView: View {
                 .frame(height: 1)
                 .accessibilityIdentifier("composer")
             VStack(alignment: .leading, spacing: SQSpace.xs) {
+                // Who else is typing (never you). Nothing at all when the private
+                // typing channel isn't there (0037 not applied): it degrades silently.
+                if let line = TypingCopy.line(model.typingNames()) {
+                    ChatTypingIndicator(
+                        line: line,
+                        spoken: TypingCopy.spoken(model.typingNames()) ?? line,
+                        reduceMotion: !MotionPolicy.current(systemReduceMotion: systemReduceMotion).movesContent
+                    )
+                }
                 if !model.chatToast.isEmpty {
                     Text(model.chatToast)
                         .font(SQType.caption)
@@ -4631,7 +4965,7 @@ struct LiveSessionView: View {
                 }
                 TextField(
                     model.photoDrafts.isEmpty ? "Message" : ChatPhotoCopy.captionPlaceholder,
-                    text: Binding(get: { model.draft }, set: { model.draft = $0 })
+                    text: Binding(get: { model.draft }, set: { model.draft = $0; model.draftEdited() })
                 )
                     .textFieldStyle(.roundedBorder)
                     .focused($composerFocused)
@@ -5212,8 +5546,10 @@ struct LiveSessionView: View {
         HangProbe.mark(.rowBuild)
         #endif
         let entry = bubble.entry
-        let chipsForRow = ChatReactions.chips(marks: model.board.marks, messageId: entry.id, viewerId: viewerForChat)
-        let actions = ChatAction.available(for: entry, repliesAvailable: model.chatCaps.replies, bumpsAvailable: model.chatCaps.bumps)
+        // An unsent message's reactions are gone with it.
+        let chipsForRow = entry.isUnsent ? [] : ChatReactions.chips(marks: model.board.marks, messageId: entry.id, viewerId: viewerForChat)
+        let actions = ChatAction.available(for: entry, repliesAvailable: model.chatCaps.replies, bumpsAvailable: model.chatCaps.bumps, unsendAvailable: model.chatCaps.unsend, mine: bubble.mine)
+        let links = entry.isUnsent ? [] : ChatLinkDetector.cards(in: linkText(entry))
         let highlighted = model.highlightedMessage == entry.id
         let trailing = bubble.side == .trailing
         let edge: HorizontalAlignment = trailing ? .trailing : .leading
@@ -5246,17 +5582,19 @@ struct LiveSessionView: View {
                     .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 18, style: .continuous))
                     // On the bubble, not the row: the long-press lifts just the bubble, and no
                     // row-wide menu host wraps the bubble's accessibility element.
-                    .contextMenu { messageMenu(entry.id, actions: actions) }
-                    .onTapGesture { model.selectedMessage = entry.id }
+                    // An unsent placeholder has no menu at all.
+                    .contextMenu { if !entry.isUnsent { messageMenu(entry.id, actions: actions) } }
+                    .onTapGesture { if !entry.isUnsent { model.selectedMessage = entry.id } }
                     .accessibilityElement(children: .ignore)
-                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAddTraits(entry.isUnsent ? [] : .isButton)
                     .accessibilityLabel(ChatSpeech.bubble(bubble))
-                    .accessibilityValue(highlighted ? ChatBumpJump.highlightedValue : photoValue(entry))
+                    .accessibilityValue(highlighted ? ChatBumpJump.highlightedValue : (entry.isUnsent ? ChatUnsend.placeholderIdentifier : photoValue(entry)))
                     // A photo opens full screen; VoiceOver's double-tap does the same.
                     .accessibilityHint(entry.kind == .photo ? "Opens the photo" : "")
                     // Not spoken; lets UI tests read sender grouping without measuring gaps.
                     .accessibilityIdentifier(ChatSeed.bubbleIdentifier(for: entry.id, startsGroup: bubble.startsGroup))
                     .accessibilityAction {
+                        if entry.isUnsent { return }
                         if entry.kind == .photo { model.openPhoto(entry.id, index: 0) } else { model.selectedMessage = entry.id }
                     }
                     .accessibilityActions {
@@ -5264,6 +5602,16 @@ struct LiveSessionView: View {
                             Button(action.title) { run(action, on: entry.id) }
                         }
                     }
+                // Each link is its own accessible button with the link trait, because
+                // VoiceOver can't reach links inside the bubble's single element.
+                if !links.isEmpty {
+                    VStack(alignment: edge, spacing: SQSpace.xs) {
+                        ForEach(links) { link in
+                            ChatLinkCard(link: link, mine: bubble.mine) { model.openLink(link.url) }
+                        }
+                    }
+                    .padding(.top, 2)
+                }
                 if !chipsForRow.isEmpty {
                     ChipFlow(spacing: SQSpace.xs, alignment: edge) {
                         ForEach(chipsForRow) { chip in
@@ -5378,13 +5726,31 @@ struct LiveSessionView: View {
                 Button { run(.retry, on: id) } label: { Label("Retry sending", systemImage: "arrow.clockwise") }
             }
         }
+        if actions.contains(.unsend) {
+            Section {
+                Button(role: .destructive) { run(.unsend, on: id) } label: {
+                    Label(ChatUnsend.action, systemImage: "arrow.uturn.backward")
+                }
+            }
+        }
+    }
+
+    /// The text links are found in: a photo's caption, or a text message's body.
+    private func linkText(_ entry: ChatEntry) -> String {
+        switch entry.kind {
+        case .photo: ChatPhotoCopy.caption(body: entry.body) ?? ""
+        case .bump: ""
+        default: entry.body
+        }
     }
 
     /// A text message's bubble, or a photo message's photos with the caption under them.
     @ViewBuilder
     private func bubbleBody(_ bubble: ChatBubble) -> some View {
         let entry = bubble.entry
-        if entry.kind == .photo, !entry.attachments.isEmpty {
+        if entry.isUnsent {
+            ChatUnsentBubble(text: bubble.placeholder)
+        } else if entry.kind == .photo, !entry.attachments.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 ChatPhotoGrid(
                     attachments: entry.attachments,
@@ -5395,9 +5761,10 @@ struct LiveSessionView: View {
                     onOpen: { index in model.openPhoto(entry.id, index: index) }
                 )
                 if let caption = ChatPhotoCopy.caption(body: entry.body) {
-                    Text(caption)
+                    ChatLinkedText(runs: ChatLinkDetector.runs(in: caption), ink: bubbleInk(bubble))
+                        .environment(\.openURL, OpenURLAction { url in model.openLink(url); return .handled })
                         .font(SQType.body)
-                        .foregroundStyle(bubbleInk(bubble))
+                        .tint(bubbleInk(bubble))
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, SQSpace.m)
@@ -5408,9 +5775,10 @@ struct LiveSessionView: View {
             .frame(minHeight: 44)
             .background(bubbleFill(bubble), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         } else {
-            Text(entry.body)
+            ChatLinkedText(runs: ChatLinkDetector.runs(in: entry.body), ink: bubbleInk(bubble))
+                .environment(\.openURL, OpenURLAction { url in model.openLink(url); return .handled })
                 .font(SQType.body)
-                .foregroundStyle(bubbleInk(bubble))
+                .tint(bubbleInk(bubble))
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, SQSpace.m)
@@ -5450,7 +5818,13 @@ struct LiveSessionView: View {
             model.copy(id)
         case .retry:
             Task { await model.retry(id) }
+        case .unsend:
+            model.askUnsend(id)
         }
+    }
+
+    private func bumpActions(_ bubble: ChatBubble) -> [ChatAction] {
+        ChatAction.available(for: bubble.entry, repliesAvailable: model.chatCaps.replies, bumpsAvailable: model.chatCaps.bumps, unsendAvailable: model.chatCaps.unsend, mine: bubble.mine)
     }
 
     /// A bump: "Name bumped a message" over a quote of the original, centred in
@@ -5501,6 +5875,15 @@ struct LiveSessionView: View {
             .accessibilityLabel(ChatSpeech.bubble(bubble))
             .accessibilityHint(card.hint)
             .accessibilityIdentifier(ChatBumpJump.cardIdentifier)
+            // Your own bump can be unsent too (long-press, or a VoiceOver action).
+            .contextMenu {
+                if bumpActions(bubble).contains(.unsend) { messageMenu(entry.id, actions: [.unsend]) }
+            }
+            .accessibilityActions {
+                ForEach(bumpActions(bubble), id: \.title) { action in
+                    Button(action.title) { run(action, on: entry.id) }
+                }
+            }
             if let caption = bubble.caption {
                 Text(caption)
                     .font(SQType.micro)

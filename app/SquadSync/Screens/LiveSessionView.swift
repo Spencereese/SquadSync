@@ -2264,9 +2264,12 @@ final class LiveSessionModel {
     /// The composer's text changed because the person edited it. Sends a start
     /// at most every 3 s while they type, and a stop once it's empty.
     func draftEdited(now: Date = Date()) {
-        guard let signal = typingSender.edited(draft, now: now) else { return }
+        guard let signal = typingSender.edited(draft, now: now, channelUp: canSendTyping) else { return }
         emitTyping(signal == .start)
     }
+
+    /// Whether a typing signal would really go out right now.
+    private var canSendTyping: Bool { typingAvailable && chatViewerId != nil }
 
     /// Send, background, leaving the chat: one stop if a start went out.
     func typingStopped() {
@@ -2275,7 +2278,7 @@ final class LiveSessionModel {
     }
 
     private func emitTyping(_ typing: Bool) {
-        guard typingAvailable, let me = chatViewerId else { return }
+        guard canSendTyping, let me = chatViewerId else { return }
         typingSignals.append(typing)
         if let mockTyping {
             mockTyping.send(userId: me, typing: typing)
@@ -2295,6 +2298,7 @@ final class LiveSessionModel {
     func typingChannelChanged(_ available: Bool) {
         typingAvailable = available
         if !available {
+            typingSender.channelDown()
             typingExpiry?.cancel()
             if !typingBoard.seen.isEmpty { typingBoard.reset() }
         }

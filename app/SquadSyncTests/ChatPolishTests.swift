@@ -14,33 +14,59 @@ final class TypingRulesTests: XCTestCase {
 
     func testTheSenderSaysTypingAtMostEveryThreeSeconds() {
         var sender = TypingSender()
-        XCTAssertEqual(sender.edited("h", now: start), .start)
-        XCTAssertNil(sender.edited("he", now: start.addingTimeInterval(1)))
-        XCTAssertNil(sender.edited("hey", now: start.addingTimeInterval(2.9)))
-        XCTAssertEqual(sender.edited("hey ", now: start.addingTimeInterval(3)), .start)
-        XCTAssertNil(sender.edited("hey t", now: start.addingTimeInterval(4)))
+        XCTAssertEqual(sender.edited("h", now: start, channelUp: true), .start)
+        XCTAssertNil(sender.edited("he", now: start.addingTimeInterval(1), channelUp: true))
+        XCTAssertNil(sender.edited("hey", now: start.addingTimeInterval(2.9), channelUp: true))
+        XCTAssertEqual(sender.edited("hey ", now: start.addingTimeInterval(3), channelUp: true), .start)
+        XCTAssertNil(sender.edited("hey t", now: start.addingTimeInterval(4), channelUp: true))
         // 20 keystrokes over 9 seconds: four signals, not twenty.
         var fresh = TypingSender()
-        let sent = (0..<20).compactMap { fresh.edited(String(repeating: "x", count: $0 + 1), now: start.addingTimeInterval(Double($0) * 0.45)) }
+        let sent = (0..<20).compactMap { fresh.edited(String(repeating: "x", count: $0 + 1), now: start.addingTimeInterval(Double($0) * 0.45), channelUp: true) }
         XCTAssertEqual(sent, [.start, .start, .start])
     }
 
     func testClearingSendingOrLeavingSendsOneStop() {
         var sender = TypingSender()
         XCTAssertNil(sender.stop(), "No start went out, so no stop either")
-        XCTAssertNil(sender.edited("   ", now: start), "Whitespace isn't typing")
-        XCTAssertEqual(sender.edited("gg", now: start), .start)
-        XCTAssertEqual(sender.edited("", now: start.addingTimeInterval(1)), .stop)
-        XCTAssertNil(sender.edited("", now: start.addingTimeInterval(1.5)))
-        XCTAssertEqual(sender.edited("g", now: start.addingTimeInterval(2)), .start, "Typing again after a clear starts at once")
+        XCTAssertNil(sender.edited("   ", now: start, channelUp: true), "Whitespace isn't typing")
+        XCTAssertEqual(sender.edited("gg", now: start, channelUp: true), .start)
+        XCTAssertEqual(sender.edited("", now: start.addingTimeInterval(1), channelUp: true), .stop)
+        XCTAssertNil(sender.edited("", now: start.addingTimeInterval(1.5), channelUp: true))
+        XCTAssertEqual(sender.edited("g", now: start.addingTimeInterval(2), channelUp: true), .start, "Typing again after a clear starts at once")
         XCTAssertEqual(sender.stop(), .stop)
         XCTAssertNil(sender.stop())
     }
 
+    func testTheFirstEditAfterTheChannelJoinsSaysTypingAtOnce() {
+        // The model's exact sequence: an edit before the channel joins, then
+        // edits at +0 s and +1 s once it has. The edit nobody could hear must
+        // not start the throttle window.
+        var sender = TypingSender()
+        XCTAssertNil(sender.edited("h", now: start, channelUp: false), "Nothing goes out without the channel")
+        XCTAssertFalse(sender.active)
+        XCTAssertNil(sender.lastStart)
+        XCTAssertEqual(sender.edited("he", now: start, channelUp: true), .start)
+        XCTAssertNil(sender.edited("hey", now: start.addingTimeInterval(1), channelUp: true))
+        XCTAssertEqual(sender.edited("hey all", now: start.addingTimeInterval(3.1), channelUp: true), .start)
+        XCTAssertEqual(sender.stop(), .stop, "Sending says stop")
+        XCTAssertNil(sender.stop(), "Only one stop")
+    }
+
+    func testAChannelThatDropsMidTypingStartsAgainOnRejoin() {
+        var sender = TypingSender()
+        XCTAssertEqual(sender.edited("on", now: start, channelUp: true), .start)
+        // Reconnect: the start that went out died with the old channel.
+        XCTAssertNil(sender.edited("on in", now: start.addingTimeInterval(0.5), channelUp: false))
+        XCTAssertEqual(sender.edited("on in 5", now: start.addingTimeInterval(1), channelUp: true), .start, "Rejoined: say it again right away")
+        sender.channelDown()
+        XCTAssertNil(sender.stop(), "No stop for a start the new channel never carried")
+        XCTAssertEqual(sender.edited("on in 5?", now: start.addingTimeInterval(1.2), channelUp: true), .start)
+    }
+
     func testAClockThatWentBackwardsStillRefreshes() {
         var sender = TypingSender()
-        XCTAssertEqual(sender.edited("a", now: start), .start)
-        XCTAssertEqual(sender.edited("ab", now: start.addingTimeInterval(-60)), .start)
+        XCTAssertEqual(sender.edited("a", now: start, channelUp: true), .start)
+        XCTAssertEqual(sender.edited("ab", now: start.addingTimeInterval(-60), channelUp: true), .start)
     }
 
     func testSomeoneShowsForFiveSecondsAfterTheirLastSignal() {

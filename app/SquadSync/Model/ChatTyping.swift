@@ -10,6 +10,11 @@ import Foundation
 /// every `refresh` seconds while the text keeps changing; a stop goes out when
 /// the text is cleared, on send, and when the app leaves the foreground. Nothing
 /// goes out while you're not typing, so an idle composer costs nothing.
+///
+/// The throttle only counts starts that actually went out: an edit made while
+/// the typing channel is down (not joined yet, reconnecting, or no 0037) records
+/// nothing, so the first edit after the channel joins sends a start at once
+/// instead of waiting out a refresh window for a start nobody received.
 struct TypingSender: Equatable {
     /// At most one "typing" per this many seconds while you type.
     static let refresh: TimeInterval = 3
@@ -23,7 +28,12 @@ struct TypingSender: Equatable {
     private(set) var lastStart: Date?
 
     /// The composer's text changed (a person edited it, not the app).
-    mutating func edited(_ text: String, now: Date) -> Signal? {
+    /// `channelUp` is whether a signal returned now would really be sent.
+    mutating func edited(_ text: String, now: Date, channelUp: Bool) -> Signal? {
+        guard channelUp else {
+            channelDown()
+            return nil
+        }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return stop() }
         // A clock that went backwards counts as time for a refresh.
         if active, let lastStart, now >= lastStart, now.timeIntervalSince(lastStart) < Self.refresh {
@@ -32,6 +42,13 @@ struct TypingSender: Equatable {
         active = true
         lastStart = now
         return .start
+    }
+
+    /// The channel went away (or never came up): whatever went out before is
+    /// gone with it, so the next edit on a working channel starts fresh.
+    mutating func channelDown() {
+        active = false
+        lastStart = nil
     }
 
     /// Send, clear, background, leaving the chat: one stop if a start went out.

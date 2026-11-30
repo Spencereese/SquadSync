@@ -1582,6 +1582,14 @@ final class AccessibilityUITests: XCTestCase {
     /// the direction; while it isn't (a lazy row off screen), sweep toward older messages
     /// first, then toward the newest. Bounded, so it fails instead of hanging. Callers
     /// that read a frame afterwards should `guard` on the result.
+    ///
+    /// Each drag is a third of the list until the frame says to turn back; every turn
+    /// halves it (down to a twelfth). With a fixed third, a target whose centre is in
+    /// the list but covered (at AX5 the jump-to-latest pill takes the bottom trailing
+    /// corner of a short list) could hop over the uncovered band: covered low, so drag
+    /// toward newer, now too high, so drag toward older, and so on for every drag
+    /// (testMessagePolishStaysUsableAtLargeText's "unread-divider ... in 30 drags").
+    /// Smaller drags also start nearer the middle of the list, away from the pill.
     @discardableResult
     private func scrollChat(to target: XCUIElement, in app: XCUIApplication, maxDrags: Int = 30, file: StaticString = #filePath, line: UInt = #line) -> Bool {
         let list = app.scrollViews["message-list"]
@@ -1598,21 +1606,29 @@ final class AccessibilityUITests: XCTestCase {
         // that snapshot puts it on screen. Was exists + frame + list.frame per drag.
         let visible = list.frame
         var blindDrags = 0
+        var step: CGFloat = 1.0 / 3.0
+        var lastAimed: Bool?
+        var lastFrame: CGRect?
         for _ in 0..<maxDrags {
             var towardOlder = blindDrags < maxDrags / 3
             if let frame = try? target.snapshot().frame {
+                lastFrame = frame
                 // Ask isHittable only once the element is on screen in the list: on a lazy
                 // row that exists offscreen, XCUI fails the test outright ("Activation point
                 // invalid") instead of returning false.
                 if onScreen(frame, in: visible), target.isHittable { return true }
-                if !frame.isEmpty { towardOlder = frame.midY < visible.midY }
+                if !frame.isEmpty {
+                    towardOlder = frame.midY < visible.midY
+                    if let lastAimed, lastAimed != towardOlder { step = max(step / 2, 1.0 / 12.0) }
+                    lastAimed = towardOlder
+                }
             } else {
                 blindDrags += 1
             }
-            dragChat(list, towardOlder: towardOlder)
+            dragChat(list, towardOlder: towardOlder, fraction: step)
         }
         let found = (try? target.snapshot().frame).map { onScreen($0, in: list.frame) } == true && target.isHittable
-        XCTAssertTrue(found, "Couldn't scroll to \(target) in \(maxDrags) drags", file: file, line: line)
+        XCTAssertTrue(found, "Couldn't scroll to \(target) in \(maxDrags) drags (last frame \(String(describing: lastFrame)), list \(visible))", file: file, line: line)
         return found
     }
 
@@ -1622,11 +1638,12 @@ final class AccessibilityUITests: XCTestCase {
         return visible.contains(CGPoint(x: frame.midX, y: frame.midY))
     }
 
-    /// A third of the list per drag, slow so there's no fling past lazy rows. Pressed
-    /// near the trailing edge and released quickly, so it never opens a context menu.
-    private func dragChat(_ list: XCUIElement, towardOlder: Bool) {
-        let upper = list.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.33))
-        let lower = list.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.66))
+    /// `fraction` of the list per drag (a third unless scrollChat has turned back),
+    /// centred on the list, slow so there's no fling past lazy rows. Pressed near the
+    /// trailing edge and released quickly, so it never opens a context menu.
+    private func dragChat(_ list: XCUIElement, towardOlder: Bool, fraction: CGFloat = 1.0 / 3.0) {
+        let upper = list.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5 - fraction / 2))
+        let lower = list.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5 + fraction / 2))
         let (from, to) = towardOlder ? (upper, lower) : (lower, upper)
         from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
     }

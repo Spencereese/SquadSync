@@ -744,24 +744,32 @@ struct OutboxItem: Codable, Equatable {
     /// 0032. Optional so an outbox file written before bumps still decodes (as text).
     let kind: MessageKind?
     let bumpOfId: UUID?
+    /// 0035. Optional so an outbox file written before photos still decodes. The
+    /// JPEGs themselves sit next to the file (`ChatOutbox.saveMedia`).
+    let attachments: [ChatAttachment]?
 
-    init(id: UUID, squadId: UUID, senderId: UUID, body: String, createdAt: Date, replyToId: UUID? = nil, kind: MessageKind? = nil, bumpOfId: UUID? = nil) {
+    init(id: UUID, squadId: UUID, senderId: UUID, body: String, createdAt: Date, replyToId: UUID? = nil, kind: MessageKind? = nil, bumpOfId: UUID? = nil, attachments: [ChatAttachment]? = nil) {
         self.id = id
         self.squadId = squadId
         self.senderId = senderId
         self.body = body
         self.createdAt = createdAt
         self.replyToId = replyToId
-        self.kind = kind == .bump ? .bump : nil
-        self.bumpOfId = kind == .bump ? bumpOfId : nil
+        switch kind {
+        case .bump?: self.kind = .bump
+        case .photo? where !(attachments ?? []).isEmpty: self.kind = .photo
+        default: self.kind = nil
+        }
+        self.bumpOfId = self.kind == .bump ? bumpOfId : nil
+        self.attachments = self.kind == .photo ? attachments : nil
     }
 
     init(_ message: RemoteMessage) {
-        self.init(id: message.id, squadId: message.squadId, senderId: message.senderId, body: message.body, createdAt: message.sentAt, replyToId: message.replyToId, kind: message.kind, bumpOfId: message.bumpOfId)
+        self.init(id: message.id, squadId: message.squadId, senderId: message.senderId, body: message.body, createdAt: message.sentAt, replyToId: message.replyToId, kind: message.kind, bumpOfId: message.bumpOfId, attachments: message.attachments)
     }
 
     var message: RemoteMessage {
-        RemoteMessage(id: id, squadId: squadId, senderId: senderId, body: body, sentAt: createdAt, replyToId: replyToId, kind: kind ?? .text, bumpOfId: bumpOfId)
+        RemoteMessage(id: id, squadId: squadId, senderId: senderId, body: body, sentAt: createdAt, replyToId: replyToId, kind: kind ?? .text, bumpOfId: bumpOfId, attachments: attachments ?? [])
     }
 }
 
@@ -803,9 +811,41 @@ final class ChatOutbox {
     }
 
     func remove(id: UUID, squadId: UUID, userId: UUID) {
+        removeMedia(messageId: id)
         let items = load(squadId: squadId, userId: userId)
         guard items.contains(where: { $0.id == id }) else { return }
         write(items.filter { $0.id != id }, squadId: squadId, userId: userId)
+    }
+
+    // MARK: Unsent photos
+
+    /// `<outbox>/Media/<message id>/<index>.jpg`: a photo message's JPEGs until
+    /// the server has the message, so Retry after a relaunch can upload them.
+    func mediaURL(messageId: UUID, index: Int) -> URL {
+        directory.appendingPathComponent("Media", isDirectory: true)
+            .appendingPathComponent(messageId.uuidString.lowercased(), isDirectory: true)
+            .appendingPathComponent("\(index).jpg")
+    }
+
+    func saveMedia(_ jpegs: [Data], messageId: UUID) {
+        for (index, jpeg) in jpegs.enumerated() {
+            let url = mediaURL(messageId: messageId, index: index)
+            try? fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            #if os(iOS)
+            try? jpeg.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
+            try? jpeg.write(to: url, options: .atomic)
+            #endif
+        }
+    }
+
+    /// The saved JPEG, or nil when it's gone.
+    func loadMedia(messageId: UUID, index: Int) -> Data? {
+        try? Data(contentsOf: mediaURL(messageId: messageId, index: index))
+    }
+
+    func removeMedia(messageId: UUID) {
+        try? fileManager.removeItem(at: mediaURL(messageId: messageId, index: 0).deletingLastPathComponent())
     }
 
     /// Sign-out: every squad's unsent messages for this person.
@@ -815,6 +855,8 @@ final class ChatOutbox {
         for name in files where name.hasPrefix(prefix) {
             try? fileManager.removeItem(at: directory.appendingPathComponent(name))
         }
+        // One person signs in on a phone at a time: their unsent photos go too.
+        try? fileManager.removeItem(at: directory.appendingPathComponent("Media", isDirectory: true))
     }
 
     func clearAll() {
@@ -869,7 +911,8 @@ enum OutboxRestore {
                     delivery: .failed,
                     replyToId: item.replyToId,
                     kind: item.kind ?? .text,
-                    bumpOfId: item.bumpOfId
+                    bumpOfId: item.bumpOfId,
+                    attachments: item.attachments ?? []
                 ))
             }
         }

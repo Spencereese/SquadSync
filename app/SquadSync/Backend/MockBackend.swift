@@ -259,16 +259,44 @@ final class MockChatService: ChatService {
     /// The mock server's clock, for the bump limits and a bump's sent_at.
     var now: () -> Date = { Date() }
 
-    init(replies: Bool = true, historyDown: Bool = false, historyDelay: TimeInterval = 0, bumps: Bool = true) {
+    /// Mock of a server without 0035 (`attachments`, the photo guard).
+    var photos: Bool
+    /// The mock bucket, so a photo row is refused when its files aren't there
+    /// (0035's `sq8_photo_upload_missing`).
+    var media: MockChatMediaService?
+
+    init(replies: Bool = true, historyDown: Bool = false, historyDelay: TimeInterval = 0, bumps: Bool = true, photos: Bool = true) {
         self.replies = replies
         self.historyDown = historyDown
         self.historyDelay = historyDelay
         self.bumps = bumps
+        self.photos = photos
     }
 
     func repliesAvailable() async -> Bool { replies }
 
     func bumpsAvailable() async -> Bool { bumps }
+
+    func photosAvailable() async -> Bool { photos }
+
+    /// 0035's guard: the column, the shape, then the uploads.
+    private func guardPhoto(_ message: RemoteMessage) throws {
+        guard message.kind == .photo else {
+            if !message.attachments.isEmpty {
+                throw BackendFailure.rejected("new row for relation \"sq8_messages\" violates check constraint \"sq8_messages_photo_shape\"")
+            }
+            return
+        }
+        guard photos else {
+            throw BackendFailure.rejected("Could not find the 'attachments' column of 'sq8_messages' in the schema cache")
+        }
+        if let problem = ChatPhotoPath.problem(squadId: message.squadId, messageId: message.id, attachments: message.attachments) {
+            throw BackendFailure.rejected(problem)
+        }
+        if let media, message.attachments.contains(where: { media.objects[$0.path] == nil }) {
+            throw BackendFailure.rejected("sq8_photo_upload_missing")
+        }
+    }
 
     /// 0032's guard, the same rules in the same order, with the same error text.
     /// Returns the row as the server would store it (sent_at is the server's clock).
@@ -392,6 +420,7 @@ final class MockChatService: ChatService {
         if message.replyToId != nil, !replies {
             throw BackendFailure.rejected("Could not find the 'reply_to_id' column of 'sq8_messages'")
         }
+        try guardPhoto(message)
         stored.append(try guardBump(message))
         return .stored
     }
@@ -653,6 +682,37 @@ enum ChatPolishSeed {
             bumpOfId: question
         )
     }
+    /// `-mock-photo-seed`: Alex's landscape screenshot with a caption, then
+    /// Jordan's three photos with no caption, the two newest messages.
+    static let photoWithCaption = id(0x50)
+    static let photoAlbum = id(0x51)
+    static let photoCaption = "Lobby's up, look at this loadout"
+
+    /// Pixel sizes of the seeded photos, by message, in order.
+    static let photoSizes: [UUID: [(width: Int, height: Int)]] = [
+        photoWithCaption: [(width: 1600, height: 900)],
+        photoAlbum: [(width: 1200, height: 1200), (width: 900, height: 1600), (width: 1600, height: 1000)]
+    ]
+
+    static func photos(squadId: UUID, now: Date) -> [RemoteMessage] {
+        func message(_ id: UUID, sender: UUID, body: String, at: Date) -> RemoteMessage {
+            let sizes = photoSizes[id] ?? []
+            let attachments = sizes.enumerated().map { index, size in
+                ChatAttachment(
+                    path: ChatPhotoPath.object(squadId: squadId, messageId: id, index: index),
+                    width: size.width,
+                    height: size.height,
+                    bytes: 1
+                )
+            }
+            return RemoteMessage(id: id, squadId: squadId, senderId: sender, body: body, sentAt: at, kind: .photo, attachments: attachments)
+        }
+        return [
+            message(photoWithCaption, sender: SpotSeed.alex, body: photoCaption, at: now.addingTimeInterval(-4)),
+            message(photoAlbum, sender: SpotSeed.jordan, body: ChatPhotoCopy.placeholderBody, at: now.addingTimeInterval(-2))
+        ]
+    }
+
     static let warmUps = 10
 
     struct Thread {

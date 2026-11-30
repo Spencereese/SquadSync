@@ -256,6 +256,288 @@ final class ChatModelTests: XCTestCase {
         XCTAssertEqual(model.chatToast, ChatBumpCard.deleted)
         XCTAssertNil(model.highlightedMessage)
     }
+
+    // MARK: Photos (0034 bucket, 0035 attachments)
+
+    /// Small generated JPEGs straight into the tray, through the real encoder.
+    private func pick(_ model: LiveSessionModel, _ count: Int) async {
+        let images = (0..<count).map { ChatPhotoSamples.jpeg(width: 4032, height: 3024, hue: Double($0) * 0.2) }
+        await model.addPickedPhotos(images)
+    }
+
+    func testAPhotoGoesUpThenTheMessageWithItsCaption() async throws {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        XCTAssertTrue(model.chatCaps.photos, "The mock server has the column and the bucket")
+        await pick(model, 2)
+        XCTAssertEqual(model.photoDrafts.count, 2)
+        XCTAssertEqual(model.photoDrafts.map(\.width), [2048, 2048], "Downscaled to 2048 on the long edge")
+        model.draft = "  check this loadout  "
+        await model.sendPhotos()
+        let entry = try XCTUnwrap(model.log.ordered.last)
+        XCTAssertEqual(entry.kind, .photo)
+        XCTAssertEqual(entry.delivery, .sent)
+        XCTAssertEqual(entry.body, "check this loadout")
+        XCTAssertEqual(entry.attachments.count, 2)
+        let squadId = try XCTUnwrap(model.squad?.id)
+        XCTAssertEqual(entry.attachments.map(\.path), [
+            ChatPhotoPath.object(squadId: squadId, messageId: entry.id, index: 0),
+            ChatPhotoPath.object(squadId: squadId, messageId: entry.id, index: 1)
+        ])
+        let media = try XCTUnwrap(model.mockMedia)
+        for attachment in entry.attachments {
+            XCTAssertNotNil(media.objects[attachment.path], "Uploaded before the row")
+        }
+        XCTAssertNil(model.photoUploads[entry.id], "Progress clears once it's sent")
+        XCTAssertTrue(model.photoDrafts.isEmpty)
+        XCTAssertEqual(model.draft, "")
+        XCTAssertEqual(model.followSend, entry.id)
+        let stored = try await XCTUnwrap(model.mockChatService).history(squadId: squadId)
+        let row = try XCTUnwrap(stored.first { $0.id == entry.id })
+        XCTAssertEqual(row.kind, .photo)
+        XCTAssertEqual(row.attachments, entry.attachments)
+    }
+
+    func testAPhotoWithoutACaptionSaysPhoto() async throws {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        await pick(model, 1)
+        await model.sendPhotos()
+        let entry = try XCTUnwrap(model.log.ordered.last)
+        XCTAssertEqual(entry.body, ChatPhotoCopy.placeholderBody)
+        XCTAssertEqual(ChatThread.quoteText(entry), "Photo")
+        var copied: [String] = []
+        model.copyText = { copied.append($0) }
+        model.copy(entry.id)
+        XCTAssertEqual(copied, [], "Nothing to copy without a caption")
+    }
+
+    func testUploadProgressCountsStoredPhotos() async throws {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        let media = try XCTUnwrap(model.mockMedia)
+        media.uploadDelay = 0.4
+        await pick(model, 2)
+        let sending = Task { await model.sendPhotos() }
+        var seen: [ChatPhotoUpload] = []
+        for _ in 0..<60 {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            if let id = model.log.ordered.last?.id, let upload = model.photoUploads[id], seen.last != upload { seen.append(upload) }
+            if model.log.ordered.last?.delivery == .sent { break }
+        }
+        await sending.value
+        XCTAssertTrue(seen.contains { $0.phase == .uploading && $0.done == 0 }, "\(seen)")
+        XCTAssertTrue(seen.contains { $0.phase == .uploading && $0.done == 1 }, "\(seen)")
+        XCTAssertEqual(model.log.ordered.last?.delivery, .sent)
+    }
+
+    func testAFailedUploadRetriesIntoOneBubbleAndSkipsWhatsStored() async throws {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        let media = try XCTUnwrap(model.mockMedia)
+        await pick(model, 3)
+        model.draft = "three"
+        // The first photo goes up, the second drops.
+        media.failAfter = 1
+        let before = model.log.entries.count
+        await model.sendPhotos()
+        let failed = try XCTUnwrap(model.log.ordered.last)
+        XCTAssertEqual(failed.kind, .photo)
+        XCTAssertEqual(model.photoUploads[failed.id]?.stored, [0], "The first one is stored")
+        XCTAssertEqual(failed.delivery, .failed)
+        XCTAssertEqual(model.photoUploads[failed.id]?.phase, .failed)
+        let storedBefore = model.photoUploads[failed.id]?.stored ?? []
+        XCTAssertEqual(model.log.entries.count, before + 1)
+        XCTAssertEqual(model.photoUploads[failed.id]?.percent, 33)
+        let attempts = media.uploadAttempts
+        await model.retry(failed.id)
+        let entry = try XCTUnwrap(model.log.entries.first { $0.id == failed.id })
+        XCTAssertEqual(entry.delivery, .sent)
+        XCTAssertEqual(model.log.entries.count, before + 1, "Retry keeps the same bubble")
+        XCTAssertEqual(model.log.entries.filter { $0.kind == .photo && $0.body == "three" }.count, 1)
+        XCTAssertEqual(media.uploadAttempts - attempts, 3 - storedBefore.count, "Stored photos aren't sent again")
+        let squadId = try XCTUnwrap(model.squad?.id)
+        let rows = try await XCTUnwrap(model.mockChatService).history(squadId: squadId)
+        XCTAssertEqual(rows.filter { $0.id == failed.id }.count, 1, "One row on the server")
+    }
+
+    func testEveryUploadDroppingLeavesNotDeliveredThenRetrySends() async throws {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        let media = try XCTUnwrap(model.mockMedia)
+        media.failingUploads = 1
+        await pick(model, 1)
+        await model.sendPhotos()
+        let failed = try XCTUnwrap(model.log.ordered.last)
+        XCTAssertEqual(failed.kind, .photo)
+        XCTAssertEqual(failed.delivery, .failed)
+        XCTAssertEqual(model.photoUploads[failed.id]?.phase, .failed)
+        let count = model.log.entries.count
+        await model.retry(failed.id)
+        XCTAssertEqual(model.log.entries.count, count, "Same id, same bubble")
+        XCTAssertEqual(model.log.entries.first { $0.id == failed.id }?.delivery, .sent)
+        XCTAssertNil(model.photoUploads[failed.id])
+    }
+
+    func testWithoutTheColumnAddPhotosStaysHidden() async throws {
+        let model = model(.chatPolish)
+        let mock = try XCTUnwrap(model.mockChatService)
+        mock.photos = false
+        await model.reloadChat()
+        XCTAssertFalse(model.chatCaps.photos)
+        await pick(model, 1)
+        XCTAssertTrue(model.photoDrafts.isEmpty, "Nothing goes in the tray")
+        XCTAssertEqual(model.chatToast, ChatPhotoCopy.unavailable)
+    }
+
+    func testWithoutTheBucketAddPhotosStaysHidden() async throws {
+        let model = model(.chatPolish)
+        let media = try XCTUnwrap(model.mockMedia)
+        media.bucketMissing = true
+        await model.reloadChat()
+        XCTAssertFalse(model.chatCaps.photos)
+        XCTAssertTrue(model.chatCaps.bumps, "Only photos are off")
+    }
+
+    func testABucketThatVanishesTakesTheBubbleBackAndKeepsTheCaption() async throws {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        XCTAssertTrue(model.chatCaps.photos)
+        await pick(model, 1)
+        model.draft = "keep me"
+        let before = model.log.entries.count
+        let media = try XCTUnwrap(model.mockMedia)
+        media.bucketMissing = true
+        await model.sendPhotos()
+        XCTAssertEqual(model.log.entries.count, before, "No fake bubble, no Not delivered")
+        XCTAssertFalse(model.log.entries.contains { $0.kind == .photo && $0.senderId == model.viewerId })
+        XCTAssertFalse(model.chatCaps.photos, "Add photos hides")
+        XCTAssertEqual(model.draft, "keep me")
+        XCTAssertEqual(model.chatToast, ChatPhotoCopy.notSentUnavailable)
+    }
+
+    func testAColumnThatVanishesAfterUploadTakesTheBubbleBack() async throws {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        await pick(model, 1)
+        let before = model.log.entries.count
+        let mock = try XCTUnwrap(model.mockChatService)
+        mock.photos = false
+        await model.sendPhotos()
+        XCTAssertEqual(model.log.entries.count, before)
+        XCTAssertFalse(model.chatCaps.photos)
+        XCTAssertEqual(model.chatToast, ChatPhotoCopy.notSentUnavailable)
+    }
+
+    func testTheTrayHoldsFourAndSaysSo() async {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        await pick(model, 3)
+        await pick(model, 3)
+        XCTAssertEqual(model.photoDrafts.count, ChatPhotoPath.maxPhotos)
+        XCTAssertEqual(model.chatToast, ChatPhotoCopy.tooMany)
+        let first = model.photoDrafts[0].id
+        model.removePhotoDraft(first)
+        XCTAssertEqual(model.photoDrafts.count, 3)
+        XCTAssertFalse(model.photoDrafts.contains { $0.id == first })
+    }
+
+    func testAnUnreadablePickSaysSoAndAddsNothing() async {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        await model.addPickedPhotos([Data("nope".utf8)])
+        XCTAssertTrue(model.photoDrafts.isEmpty)
+        XCTAssertEqual(model.chatToast, ChatPhotoCopy.unreadable)
+    }
+
+    private func seedPhotos(_ model: LiveSessionModel) throws {
+        let mock = try XCTUnwrap(model.mockChatService)
+        let media = try XCTUnwrap(model.mockMedia)
+        for message in ChatPolishSeed.photos(squadId: ChatSeed.squadId, now: Date()) {
+            mock.seed(message)
+            for attachment in message.attachments {
+                media.seed(ChatPhotoSamples.jpeg(width: attachment.width, height: attachment.height, hue: 0.3), at: attachment.path)
+            }
+        }
+    }
+
+    func testSomeoneElsesPhotosLoadAndOpenInTheViewer() async throws {
+        let model = model(.chatPolish)
+        try seedPhotos(model)
+        await model.reloadChat()
+        let album = try XCTUnwrap(model.log.entries.first { $0.id == ChatPolishSeed.photoAlbum })
+        XCTAssertEqual(album.kind, .photo)
+        XCTAssertEqual(album.attachments.count, 3)
+        let data = try await model.photoData(album.attachments[1].path)
+        XCTAssertFalse(data.isEmpty)
+        model.openPhoto(album.id, index: 1)
+        XCTAssertEqual(model.photoViewer?.messageId, album.id)
+        XCTAssertEqual(model.photoViewer?.index, 1)
+        XCTAssertEqual(model.photoViewer?.paths, album.attachments.map(\.path))
+        model.closePhotoViewer()
+        XCTAssertNil(model.photoViewer)
+        model.openPhoto(ChatPolishSeed.question, index: 0)
+        XCTAssertNil(model.photoViewer, "A text message has no viewer")
+    }
+
+    func testAPhotoThatWontDownloadThrowsSoTheThumbCanSayDidntLoad() async throws {
+        let model = model(.chatPolish)
+        try seedPhotos(model)
+        let media = try XCTUnwrap(model.mockMedia)
+        media.downloadsDown = true
+        await model.reloadChat()
+        let path = try XCTUnwrap(model.log.entries.first { $0.id == ChatPolishSeed.photoWithCaption }?.attachments.first?.path)
+        do {
+            _ = try await model.photoData(path)
+            XCTFail("A dropped download must not look loaded")
+        } catch {}
+        media.downloadsDown = false
+        let data = try await model.photoData(path)
+        XCTAssertFalse(data.isEmpty, "Tap to retry loads it")
+    }
+
+    func testBumpingAPhotoQuotesPhotoAndItsCaption() async throws {
+        let model = model(.chatPolish)
+        try seedPhotos(model)
+        await model.reloadChat()
+        await model.bump(ChatPolishSeed.photoWithCaption)
+        let card = try XCTUnwrap(model.log.ordered.last)
+        XCTAssertEqual(card.kind, .bump)
+        XCTAssertEqual(card.body, "Bumped: Photo: Lobby's up, look at this loadout")
+    }
+
+    func testBumpingAnAlbumWithoutACaptionQuotesTheCount() async throws {
+        let model = model(.chatPolish)
+        try seedPhotos(model)
+        await model.reloadChat()
+        await model.bump(ChatPolishSeed.photoAlbum)
+        XCTAssertEqual(model.log.ordered.last?.body, "Bumped: 3 photos")
+    }
+
+    func testReplyingToAPhotoQuotesItAndReactionsWork() async throws {
+        let model = model(.chatPolish)
+        try seedPhotos(model)
+        await model.reloadChat()
+        model.startReply(ChatPolishSeed.photoAlbum)
+        XCTAssertEqual(model.replyQuote?.body, "3 photos")
+        model.draft = "nice"
+        await model.send()
+        XCTAssertEqual(model.log.ordered.last?.replyToId, ChatPolishSeed.photoAlbum)
+        await model.tap(.thumbs, on: ChatPolishSeed.photoAlbum)
+        let chips = ChatReactions.chips(marks: model.board.marks, messageId: ChatPolishSeed.photoAlbum, viewerId: model.viewerId)
+        XCTAssertEqual(chips.first?.mine, true)
+    }
+
+    func testCopyOnACaptionedPhotoCopiesTheCaption() async throws {
+        let model = model(.chatPolish)
+        try seedPhotos(model)
+        await model.reloadChat()
+        var copied: [String] = []
+        model.copyText = { copied.append($0) }
+        model.copy(ChatPolishSeed.photoWithCaption)
+        XCTAssertEqual(copied, ["Lobby's up, look at this loadout"])
+    }
+
 }
 
 /// Which observed properties were written. onChange runs synchronously on the

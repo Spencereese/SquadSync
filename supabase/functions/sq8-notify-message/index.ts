@@ -5,6 +5,8 @@
 // The bump path (a sq8_messages record with kind = 'bump') is not deployed, and
 // needs 0032 plus 0033 (which adds kind to that webhook's record). Without
 // `kind` in the record a message keeps the plain "New message" banner.
+// The photo path (kind = 'photo') is not deployed, and needs 0034 + 0035 (and
+// 0033 for `kind` in the record): "<Name> sent a photo: <caption>".
 // A new sq8_messages row notifies the other current members of that squad.
 // Recipients come from sq8.message_push_targets, which drops the sender.
 // A new sq8_thread_messages row (a side-thread reply, its own webhook) notifies
@@ -51,6 +53,13 @@ import {
   bumpBanner,
   readBumpRecord,
 } from "./bump.ts";
+import {
+  type PhotoContext,
+  buildPhotoApnsPayload,
+  buildPhotoFcmMessage,
+  photoBanner,
+  readPhotoRecord,
+} from "./photo.ts";
 import {
   type GameOnContext,
   buildGameOnApnsPayload,
@@ -323,7 +332,27 @@ Deno.serve(async (request) => {
     }
     rows = await targets.json() as Array<{ token: string; platform: string }>;
     const bump = readBumpRecord((payload as { record?: unknown }).record);
-    if (bump) {
+    const photo = readPhotoRecord((payload as { record?: unknown }).record);
+    if (photo) {
+      // A photo (0035, with 0033's kind in the record): same people, its own banner.
+      let context: PhotoContext | null = null;
+      if (rows.length > 0) {
+        // The banner still goes out (as "Someone sent a photo") if this read fails.
+        const lookup = await rpc(url, key, "sq8_photo_push_context", { message: photo.id });
+        if (lookup.ok) {
+          const found = await lookup.json().catch(() => []) as PhotoContext[];
+          context = found[0] ?? null;
+        } else {
+          await lookup.body?.cancel();
+        }
+      }
+      const banner = photoBanner(context);
+      content = {
+        apns: () => buildPhotoApnsPayload(photo, banner),
+        apnsHeaders: {},
+        fcm: (token) => buildPhotoFcmMessage({ token, record: photo, banner }),
+      };
+    } else if (bump) {
       // A bump (0032, with 0033's kind in the record): same people, its own banner.
       let context: BumpContext | null = null;
       if (rows.length > 0) {

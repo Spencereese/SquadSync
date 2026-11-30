@@ -531,3 +531,80 @@ Deno.test("a text record with the new kind field keeps the old banner", async ()
   const apns = calls.find((call) => call.url.includes("/3/device/"))!;
   assertEquals((apns.body as { aps: { alert: unknown } }).aps.alert, { title: "SquadSync", body: "New message" });
 });
+
+const photoId = "00000000-0000-0000-0000-00000000d001";
+const photoRecord = {
+  id: photoId,
+  squad_id: squad,
+  sender_id: sender,
+  kind: "photo",
+  bump_of_id: null,
+};
+
+function photoRespond(context: unknown, contextStatus = 200) {
+  return (call: Call): Response => {
+    if (call.url.endsWith("/rpc/sq8_photo_push_context")) return json(context, contextStatus);
+    return standardRespond([
+      { token: "ios-token", platform: "ios" },
+      { token: "android-token", platform: "android" },
+    ], [])(call);
+  };
+}
+
+Deno.test("a photo asks the squad's targets, then the photo context, and says who sent it", async () => {
+  const { status, result, calls } = await run(
+    { type: "INSERT", table: "sq8_messages", schema: "public", record: photoRecord },
+    photoRespond([{ kind: "photo", sender_name: "Alex", caption: "Lobby's up", photo_count: 1 }]),
+  );
+  assertEquals(status, 200);
+  assertEquals(result.sent, 2);
+  const rpcs = calls.filter((call) => call.url.includes("/rest/v1/rpc/"));
+  assertEquals(rpcs.map((call) => call.url.split("/rpc/")[1]), ["sq8_message_push_targets", "sq8_photo_push_context"]);
+  assertEquals(rpcs[0].body, { squad, sender }, "everyone else in the squad, as for a message");
+  assertEquals(rpcs[1].body, { message: photoId });
+  const apns = calls.find((call) => call.url.includes("/3/device/"))!;
+  assertEquals(apns.body, {
+    aps: {
+      alert: { title: "SquadSync", body: "Alex sent a photo: Lobby's up" },
+      "thread-id": `squad:${squad}`,
+      sound: "default",
+    },
+    type: "squad_message",
+    squad_id: squad,
+    message_id: photoId,
+  });
+  const fcm = calls.find((call) => call.url.includes("fcm.googleapis.com"))!;
+  const message = (fcm.body as { message: Record<string, unknown> }).message;
+  assertEquals(message.notification, { title: "SquadSync", body: "Alex sent a photo: Lobby's up" });
+  assertEquals(message.data, { type: "squad_message", squad_id: squad, message_id: photoId });
+});
+
+Deno.test("several photos without a caption", async () => {
+  const { calls } = await run(
+    { type: "INSERT", table: "sq8_messages", schema: "public", record: photoRecord },
+    photoRespond([{ kind: "photo", sender_name: "Jordan", caption: null, photo_count: 3 }]),
+  );
+  const apns = calls.find((call) => call.url.includes("/3/device/"))!;
+  assertEquals((apns.body as { aps: { alert: { body: string } } }).aps.alert.body, "Jordan sent 3 photos");
+});
+
+Deno.test("a photo still pushes, plainly, when the context read fails", async () => {
+  const { status, result, calls } = await run(
+    { type: "INSERT", table: "sq8_messages", schema: "public", record: photoRecord },
+    photoRespond({ message: "boom" }, 500),
+  );
+  assertEquals(status, 200);
+  assertEquals(result.sent, 2);
+  const apns = calls.find((call) => call.url.includes("/3/device/"))!;
+  assertEquals((apns.body as { aps: { alert: { body: string } } }).aps.alert.body, "Someone sent a photo");
+});
+
+Deno.test("a photo with nobody to notify skips the context read", async () => {
+  const { status, result, calls } = await run(
+    { type: "INSERT", table: "sq8_messages", schema: "public", record: photoRecord },
+    standardRespond([], []),
+  );
+  assertEquals(status, 200);
+  assertEquals(result.sent, 0);
+  assertEquals(calls.map((call) => call.url.split("/rpc/")[1]).filter(Boolean), ["sq8_message_push_targets"]);
+});

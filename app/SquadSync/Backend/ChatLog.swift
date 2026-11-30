@@ -13,6 +13,9 @@ enum MessageKind: String, Codable, Equatable {
     /// "Name bumped a message": a new row that points at an earlier one
     /// (`bump_of_id`) and shows as a card that jumps back to it.
     case bump
+    /// 0035: one to four photos (`attachments`), with an optional caption as
+    /// the body. Builds without photos read it as text and show the body.
+    case photo
 }
 
 struct ChatEntry: Equatable, Identifiable {
@@ -31,6 +34,8 @@ struct ChatEntry: Equatable, Identifiable {
     /// 0032 `bump_of_id`: the message a bump points at. Nil for a text row, and
     /// for a bump whose original was deleted after it was bumped.
     var bumpOfId: UUID? = nil
+    /// 0035 `attachments`: the photos on a `.photo` row, in order. Empty otherwise.
+    var attachments: [ChatAttachment] = []
 }
 
 struct ChatLog: Equatable {
@@ -56,12 +61,12 @@ struct ChatLog: Equatable {
         }.count
     }
 
-    mutating func beginSend(id: UUID, senderId: UUID, body: String, now: Date, replyToId: UUID? = nil, kind: MessageKind = .text, bumpOfId: UUID? = nil) {
+    mutating func beginSend(id: UUID, senderId: UUID, body: String, now: Date, replyToId: UUID? = nil, kind: MessageKind = .text, bumpOfId: UUID? = nil, attachments: [ChatAttachment] = []) {
         if let index = entries.firstIndex(where: { $0.id == id }) {
             entries[index].delivery = .sending
             return
         }
-        entries.append(ChatEntry(id: id, senderId: senderId, body: body, sentAt: now, delivery: .sending, replyToId: replyToId, kind: kind, bumpOfId: bumpOfId))
+        entries.append(ChatEntry(id: id, senderId: senderId, body: body, sentAt: now, delivery: .sending, replyToId: replyToId, kind: kind, bumpOfId: bumpOfId, attachments: attachments))
     }
 
     mutating func markSent(id: UUID) {
@@ -97,6 +102,11 @@ struct ChatLog: Equatable {
                 if item.kind == .bump {
                     updated[at].kind = .bump
                     updated[at].bumpOfId = item.bumpOfId
+                }
+                // Same for photos: a read without `attachments` never strips them.
+                if item.kind == .photo, !item.attachments.isEmpty {
+                    updated[at].kind = .photo
+                    updated[at].attachments = item.attachments
                 }
                 if let stamp = item.serverStamp { updated[at].serverStamp = stamp }
             } else {

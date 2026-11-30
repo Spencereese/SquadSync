@@ -254,15 +254,18 @@ struct RemoteMessage: Equatable, Identifiable, Codable {
     var kind: MessageKind = .text
     /// 0032 `bump_of_id`. Encoded only for a bump.
     var bumpOfId: UUID? = nil
+    /// 0035 `attachments`. Encoded only for a photo, so other sends never name the column.
+    var attachments: [ChatAttachment] = []
 
     func entry() -> ChatEntry {
-        ChatEntry(id: id, senderId: senderId, body: body, sentAt: sentAt, delivery: .sent, replyToId: replyToId, serverStamp: sentAtStamp, kind: kind, bumpOfId: bumpOfId)
+        ChatEntry(id: id, senderId: senderId, body: body, sentAt: sentAt, delivery: .sent, replyToId: replyToId, serverStamp: sentAtStamp, kind: kind, bumpOfId: bumpOfId, attachments: attachments)
     }
 
     static func == (lhs: RemoteMessage, rhs: RemoteMessage) -> Bool {
         lhs.id == rhs.id && lhs.squadId == rhs.squadId && lhs.senderId == rhs.senderId
             && lhs.body == rhs.body && lhs.sentAt == rhs.sentAt && lhs.replyToId == rhs.replyToId
             && lhs.kind == rhs.kind && lhs.bumpOfId == rhs.bumpOfId
+            && lhs.attachments == rhs.attachments
     }
 
     enum CodingKeys: String, CodingKey {
@@ -274,6 +277,7 @@ struct RemoteMessage: Equatable, Identifiable, Codable {
         case replyToId = "reply_to_id"
         case kind
         case bumpOfId = "bump_of_id"
+        case attachments
     }
 }
 
@@ -290,6 +294,9 @@ extension RemoteMessage {
         // An unknown kind (a newer server) reads as text: its body is still the message.
         kind = (try? container.decodeIfPresent(String.self, forKey: .kind)).flatMap { $0.flatMap(MessageKind.init(rawValue:)) } ?? .text
         bumpOfId = try container.decodeIfPresent(UUID.self, forKey: .bumpOfId)
+        // A malformed list reads as no photos rather than failing the whole page.
+        attachments = (try? container.decodeIfPresent([ChatAttachment].self, forKey: .attachments)) ?? []
+        if kind == .photo, attachments.isEmpty { kind = .text }
         // The same field again as text, when the decoder's dates are strings.
         sentAtStamp = try? container.decode(String.self, forKey: .sentAt)
     }
@@ -305,6 +312,10 @@ extension RemoteMessage {
         if kind == .bump {
             try container.encode(kind, forKey: .kind)
             try container.encodeIfPresent(bumpOfId, forKey: .bumpOfId)
+        }
+        if kind == .photo {
+            try container.encode(kind, forKey: .kind)
+            try container.encode(attachments, forKey: .attachments)
         }
     }
 }
@@ -421,4 +432,7 @@ protocol ChatService: AnyObject {
     /// Read-only probe for 0032's `kind` and `bump_of_id`. False when either is
     /// missing or the probe fails, so Bump stays hidden.
     func bumpsAvailable() async -> Bool
+    /// Read-only probe for 0035's `attachments` (with 0032's `kind`). False when
+    /// either is missing or the probe fails, so Add photos stays hidden.
+    func photosAvailable() async -> Bool
 }

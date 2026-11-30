@@ -2460,6 +2460,221 @@ final class AccessibilityUITests: XCTestCase {
         XCTAssertEqual(leaked.count, 0, "An SF Symbol name is exposed to VoiceOver: \(leaked.allElementsBoundByIndex.map(\.label))")
     }
 
+    // MARK: Photos (0034 bucket, 0035 attachments)
+    //
+    // Simulator only, on the mock server and mock bucket: no live backend, no
+    // real photo library. `-mock-photo-picks <n>` makes Add photos pick n
+    // generated photos (a 4032x3024 camera shot, a tall screenshot, ...) through
+    // the real downscale and re-encode instead of opening the system picker.
+    // `-mock-photo-upload-delay <s>` slows each upload, `-mock-photo-fail-uploads
+    // <n>` drops the next n, `-mock-photo-seed` adds Alex's captioned photo and
+    // Jordan's three as the newest messages, `-mock-photo-downloads-down` makes
+    // their downloads fail, and `-mock-no-photos` / `-mock-no-photo-bucket` are a
+    // server without 0035's column / 0034's bucket.
+
+    private enum Photos {
+        static let captioned = Polish.id(0x50)
+        static let album = Polish.id(0x51)
+    }
+
+    private func photoBubbles(in app: XCUIApplication) -> XCUIElementQuery {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'chat.bubble.' AND (label CONTAINS 'Photo' OR label CONTAINS 'photos')"))
+    }
+
+    /// Taps the photos in a photo bubble, near the top: below them is the caption,
+    /// whose tap selects the message instead of opening the viewer.
+    private func tapPhoto(_ bubble: XCUIElement) {
+        bubble.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+    }
+
+    /// Add photos (the DEBUG stand-in for the picker) and wait for the tray.
+    @discardableResult
+    private func attachPhotos(_ count: Int, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        let attach = app.buttons["chat-attach"]
+        guard attach.waitForExistence(timeout: 15) else {
+            XCTFail("No Add photos button", file: file, line: line)
+            return false
+        }
+        XCTAssertEqual(attach.label, "Add photos", file: file, line: line)
+        attach.tap()
+        let last = element("photo-draft-\(count - 1)", in: app)
+        guard last.waitForExistence(timeout: 15) else {
+            XCTFail("The tray didn't fill with \(count) photos", file: file, line: line)
+            return false
+        }
+        XCTAssertTrue(waitUntil(timeout: 10) { !self.element("photo-preparing", in: app).exists }, file: file, line: line)
+        return true
+    }
+
+    func testAttachAndSendAPhotoWithACaption() {
+        let app = launchChat("chatPolish", extra: ["-mock-photo-picks", "2"])
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        XCTAssertEqual(photoBubbles(in: app).count, 0)
+        guard attachPhotos(2, in: app) else { return }
+        XCTAssertEqual(element("photo-draft-0", in: app).label, "Photo 1 of 2")
+        let remove = app.buttons["photo-draft-remove-0"]
+        XCTAssertTrue(remove.exists)
+        XCTAssertEqual(remove.label, "Remove photo 1")
+        assertHitTarget(remove, "Remove photo")
+        let field = app.textFields["Add a caption"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "The composer didn't turn into a caption field")
+        field.tap()
+        field.typeText("New loadout")
+        app.buttons["send-message"].tap()
+        let sent = photoBubbles(in: app).firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 10), "No photo bubble after Send")
+        XCTAssertTrue(sent.label.contains("2 photos, New loadout"), sent.label)
+        XCTAssertTrue(caption("Sent", in: app).waitForExistence(timeout: 10), "The photo didn't say Sent")
+        XCTAssertEqual(photoBubbles(in: app).count, 1)
+        XCTAssertFalse(element("photo-tray", in: app).exists, "The tray stayed after Send")
+        XCTAssertTrue(app.textFields["Message"].exists, "The composer didn't go back to Message")
+    }
+
+    func testRemovingAPhotoFromTheTray() {
+        let app = launchChat("chatPolish", extra: ["-mock-photo-picks", "2"])
+        guard attachPhotos(2, in: app) else { return }
+        app.buttons["photo-draft-remove-1"].tap()
+        XCTAssertTrue(element("photo-draft-1", in: app).waitForNonExistence(timeout: 5))
+        XCTAssertEqual(element("photo-draft-0", in: app).label, "Photo 1 of 1")
+        app.buttons["photo-draft-remove-0"].tap()
+        XCTAssertTrue(element("photo-tray", in: app).waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["Message"].exists)
+    }
+
+    func testUploadProgressShowsWhileThePhotosGoUp() {
+        let app = launchChat("chatPolish", extra: ["-mock-photo-picks", "3", "-mock-photo-upload-delay", "1.5"])
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        guard attachPhotos(3, in: app) else { return }
+        app.buttons["send-message"].tap()
+        let progress = element("photo-upload-progress", in: app)
+        XCTAssertTrue(progress.waitForExistence(timeout: 5), "No upload progress")
+        XCTAssertTrue(waitForLabel(progress, "label BEGINSWITH 'Uploading'"), progress.label)
+        XCTAssertTrue(photoBubbles(in: app).firstMatch.exists, "The bubble shows while uploading")
+        XCTAssertTrue(waitForLabel(progress, "value == '33%' OR value == '67%'", timeout: 8), "Progress didn't move: \(progress.value ?? "nil")")
+        XCTAssertTrue(caption("Sent", in: app).waitForExistence(timeout: 15), "It never finished")
+        XCTAssertFalse(progress.exists, "Progress stayed after Sent")
+        XCTAssertEqual(photoBubbles(in: app).count, 1)
+    }
+
+    func testAFailedPhotoUploadSaysNotDeliveredThenRetrySendsOneBubble() {
+        let app = launchChat("chatPolish", extra: ["-mock-photo-picks", "1", "-mock-photo-fail-uploads", "1"])
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        guard attachPhotos(1, in: app) else { return }
+        app.buttons["send-message"].tap()
+        XCTAssertTrue(caption("Not delivered", in: app).waitForExistence(timeout: 10), "A failed upload didn't say Not delivered")
+        XCTAssertEqual(photoBubbles(in: app).count, 1, "The failed photo stays as one bubble")
+        let retry = app.buttons["retry-send"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        assertHitSize(retry.frame.height, "Retry is too short to hit")
+        retry.tap()
+        XCTAssertTrue(caption("Sent", in: app).waitForExistence(timeout: 10), "The retried photo didn't say Sent")
+        XCTAssertFalse(caption("Not delivered", in: app).exists)
+        XCTAssertEqual(photoBubbles(in: app).count, 1, "Retry made a second photo bubble")
+    }
+
+    func testAPhotoMessageOpensFullScreenZoomsAndSwipesAway() {
+        let app = launchChat("chatPolish", extra: ["-mock-photo-seed"])
+        let target = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat.bubble.\(token(Photos.captioned)).")).firstMatch
+        XCTAssertTrue(target.waitForExistence(timeout: 15), "Alex's seeded photo didn't load")
+        guard scrollChat(to: target, in: app) else { return }
+        XCTAssertTrue(target.label.contains("Photo, Lobby's up, look at this loadout"), target.label)
+        XCTAssertTrue(waitForLabel(target, "value == 'Loaded'", timeout: 10), "The thumbnail didn't load: \(target.value ?? "nil")")
+        tapPhoto(target)
+        let viewer = element("photo-viewer", in: app)
+        XCTAssertTrue(viewer.waitForExistence(timeout: 5), "The viewer didn't open")
+        let image = element("photo-viewer-image", in: app)
+        XCTAssertTrue(image.waitForExistence(timeout: 10), "The full photo didn't load")
+        XCTAssertEqual(image.value as? String, "Zoom 100%")
+        image.pinch(withScale: 2.5, velocity: 2)
+        XCTAssertTrue(waitUntil(timeout: 5) { (image.value as? String) != "Zoom 100%" }, "Pinch didn't zoom: \(image.value ?? "nil")")
+        // Back to 100% first: like Photos, a zoomed photo pans on a drag, and only
+        // an unzoomed one closes on swipe down.
+        image.doubleTap()
+        XCTAssertTrue(waitUntil(timeout: 5) { (image.value as? String) == "Zoom 100%" }, "Double tap didn't zoom back out")
+        for id in ["photo-viewer-close", "photo-viewer-share", "photo-viewer-save"] {
+            let button = app.buttons[id]
+            XCTAssertTrue(button.exists, "\(id) missing")
+            assertHitTarget(button, id)
+        }
+        viewer.swipeDown(velocity: .fast)
+        XCTAssertTrue(viewer.waitForNonExistence(timeout: 5), "Swipe down didn't close the viewer")
+        XCTAssertTrue(target.exists, "The thread is back")
+    }
+
+    func testAnAlbumOpensAtTheTappedPhotoAndCloseCloses() {
+        let app = launchChat("chatPolish", extra: ["-mock-photo-seed"])
+        let album = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat.bubble.\(token(Photos.album)).")).firstMatch
+        XCTAssertTrue(album.waitForExistence(timeout: 15), "Jordan's seeded album didn't load")
+        guard scrollChat(to: album, in: app) else { return }
+        XCTAssertTrue(album.label.contains("3 photos"), album.label)
+        XCTAssertTrue(waitForLabel(album, "value == 'Loaded'", timeout: 10), "The album didn't load: \(album.value ?? "nil")")
+        tapPhoto(album)
+        let position = element("photo-viewer-position", in: app)
+        XCTAssertTrue(position.waitForExistence(timeout: 5), "No position in a multi-photo viewer")
+        XCTAssertTrue(position.label.hasSuffix("of 3"), position.label)
+        app.buttons["photo-viewer-close"].tap()
+        XCTAssertTrue(element("photo-viewer", in: app).waitForNonExistence(timeout: 5), "Close didn't close the viewer")
+    }
+
+    func testAPhotoThatDoesntLoadSaysSo() {
+        let app = launchChat("chatPolish", extra: ["-mock-photo-seed", "-mock-photo-downloads-down"])
+        let target = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat.bubble.\(token(Photos.captioned)).")).firstMatch
+        XCTAssertTrue(target.waitForExistence(timeout: 15))
+        guard scrollChat(to: target, in: app) else { return }
+        XCTAssertTrue(waitForLabel(target, "value == \"Didn't load\"", timeout: 10), "No failed placeholder: \(target.value ?? "nil")")
+    }
+
+    func testBumpingAPhotoQuotesPhoto() {
+        let app = launchChat("chatPolish", extra: ["-mock-photo-seed"])
+        let target = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat.bubble.\(token(Photos.album)).")).firstMatch
+        XCTAssertTrue(target.waitForExistence(timeout: 15))
+        guard bumpFromLongPress(Photos.album, in: app) else { return }
+        let card = bumpCards(in: app).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 5), "No bump card")
+        XCTAssertTrue(card.label.hasPrefix("You bumped a message. Jordan: 3 photos, "), card.label)
+    }
+
+    func testWithoutPhotosOnTheServerThereIsNoAddPhotos() {
+        let app = launchChat("chatPolish", extra: ["-mock-no-photos", "-mock-photo-picks", "1"])
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["send-message"].exists)
+        XCTAssertFalse(app.buttons["chat-attach"].exists, "Add photos showed on a server without 0035")
+    }
+
+    func testWithoutTheBucketThereIsNoAddPhotos() {
+        let app = launchChat("chatPolish", extra: ["-mock-no-photo-bucket", "-mock-photo-picks", "1"])
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["send-message"].exists)
+        XCTAssertFalse(app.buttons["chat-attach"].exists, "Add photos showed on a server without 0034")
+    }
+
+    func testPhotosAtAX5() {
+        let app = launchChat("chatPolish", largeText: true, extra: ["-mock-photo-seed", "-mock-photo-picks", "1"])
+        let target = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat.bubble.\(token(Photos.captioned)).")).firstMatch
+        XCTAssertTrue(target.waitForExistence(timeout: 20))
+        let width = app.windows.firstMatch.frame.width
+        let attach = app.buttons["chat-attach"]
+        XCTAssertTrue(attach.waitForExistence(timeout: 5))
+        assertHitTarget(attach, "Add photos at AX5")
+        XCTAssertLessThanOrEqual(attach.frame.maxX, width + 1, "Add photos runs off screen at AX5")
+        guard attachPhotos(1, in: app) else { return }
+        let send = app.buttons["send-message"]
+        XCTAssertTrue(send.isHittable, "Send is covered at AX5")
+        XCTAssertLessThanOrEqual(send.frame.maxX, width + 1, "Send runs off screen at AX5")
+        send.tap()
+        XCTAssertTrue(caption("Sent", in: app).waitForExistence(timeout: 15), "The photo didn't send at AX5")
+        guard scrollChat(to: target, in: app) else { return }
+        XCTAssertGreaterThanOrEqual(target.frame.minX, 0, "The photo is clipped at AX5: \(target.frame)")
+        XCTAssertLessThanOrEqual(target.frame.maxX, width + 1, "The photo runs off screen at AX5: \(target.frame)")
+        tapPhoto(target)
+        let close = app.buttons["photo-viewer-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5), "The viewer didn't open at AX5")
+        XCTAssertTrue(close.isHittable, "Close isn't reachable at AX5")
+        close.tap()
+        XCTAssertTrue(element("photo-viewer", in: app).waitForNonExistence(timeout: 5))
+        assertStillRunning(app, "after the photo viewer at AX5")
+    }
+
     // MARK: Waiting
 
     /// Polls a condition on the main run loop; true as soon as it holds, false at the timeout.

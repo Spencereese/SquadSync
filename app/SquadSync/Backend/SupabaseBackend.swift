@@ -541,6 +541,8 @@ final class SupabaseChatService: ChatService {
     private var repliesSupported: Bool?
     /// Set by `bumpsAvailable()`. Reads select `kind,bump_of_id` only once 0032 is known to be there.
     private var bumpsSupported: Bool?
+    /// Set by `photosAvailable()`. Reads select `attachments` only once 0035 is known to be there.
+    private var photosSupported: Bool?
 
     /// Newest messages a full history read returns.
     static let historyLimit = 200
@@ -553,11 +555,13 @@ final class SupabaseChatService: ChatService {
         refresher: TokenRefreshing? = nil,
         transport: HTTPTransport = URLSessionTransport.shared,
         knownReplies: Bool? = nil,
-        knownBumps: Bool? = nil
+        knownBumps: Bool? = nil,
+        knownPhotos: Bool? = nil
     ) {
         self.http = SupabaseHTTP(config: config, accessToken: accessToken, transport: transport, refresher: refresher)
         self.repliesSupported = knownReplies
         self.bumpsSupported = knownBumps
+        self.photosSupported = knownPhotos
     }
 
     func history(squadId: UUID) async throws -> [RemoteMessage] {
@@ -762,6 +766,13 @@ final class SupabaseChatService: ChatService {
         return present
     }
 
+    func photosAvailable() async -> Bool {
+        if let photosSupported { return photosSupported }
+        let present = await columnsExist("kind,attachments")
+        photosSupported = present
+        return present
+    }
+
     private func replyColumnExists() async -> Bool {
         await columnsExist("reply_to_id")
     }
@@ -795,6 +806,7 @@ final class SupabaseChatService: ChatService {
         var columns = "id,squad_id,sender_id,body,sent_at"
         if repliesSupported == true { columns += ",reply_to_id" }
         if bumpsSupported == true { columns += ",kind,bump_of_id" }
+        if photosSupported == true { columns += bumpsSupported == true ? ",attachments" : ",kind,attachments" }
         return columns
     }
 

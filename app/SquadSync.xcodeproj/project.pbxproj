@@ -27,12 +27,14 @@
 		A10000000000000000000033 /* VoiceRoomServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000031 /* VoiceRoomServiceTests.swift */; };
 		A10000000000000000000035 /* AccessibilityUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000034 /* AccessibilityUITests.swift */; };
 		A10000000000000000000040 /* ChatLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000050 /* ChatLog.swift */; };
+		A10000000000000000003423 /* ChatMediaService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000003422 /* ChatMediaService.swift */; };
 		A10000000000000000000041 /* Services.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000051 /* Services.swift */; };
 		A10000000000000000000042 /* MockBackend.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000052 /* MockBackend.swift */; };
 		A10000000000000000000043 /* SessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000053 /* SessionStore.swift */; };
 		A10000000000000000000044 /* SupabaseHTTP.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000054 /* SupabaseHTTP.swift */; };
 		A10000000000000000000045 /* SupabaseBackend.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000055 /* SupabaseBackend.swift */; };
 		A10000000000000000000046 /* LiveSessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000056 /* LiveSessionView.swift */; };
+		A10000000000000000003425 /* ChatPhotoViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000003424 /* ChatPhotoViews.swift */; };
 		A10000000000000000000047 /* ChatLogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000057 /* ChatLogTests.swift */; };
 		A10000000000000000000048 /* RealtimeClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000058 /* RealtimeClient.swift */; };
 		A10000000000000000000061 /* PushRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000060 /* PushRoute.swift */; };
@@ -54,8 +56,11 @@
 		A10000000000000000000088 /* SpotCardViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000078 /* SpotCardViews.swift */; };
 		A10000000000000000000089 /* SpotThreadTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000079 /* SpotThreadTests.swift */; };
 		A1000000000000000000008A /* ChatThread.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007A /* ChatThread.swift */; };
+		A10000000000000000003421 /* ChatPhotos.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000003420 /* ChatPhotos.swift */; };
 		A1000000000000000000008B /* ChatRows.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007B /* ChatRows.swift */; };
 		A1000000000000000000008C /* ChatThreadTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007C /* ChatThreadTests.swift */; };
+		A10000000000000000003429 /* ChatPhotoEncoderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000003428 /* ChatPhotoEncoderTests.swift */; };
+		A10000000000000000003427 /* ChatPhotoTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000003426 /* ChatPhotoTests.swift */; };
 		A1000000000000000000008D /* ChatModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007D /* ChatModelTests.swift */; };
 		A10000000000000000000974 /* WhosIn.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000970 /* WhosIn.swift */; };
 		A10000000000000000000975 /* CheckInService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000971 /* CheckInService.swift */; };
@@ -127,12 +132,14 @@
 		A10000000000000000000031 /* VoiceRoomServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceRoomServiceTests.swift; sourceTree = "<group>"; };
 		A10000000000000000000034 /* AccessibilityUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessibilityUITests.swift; sourceTree = "<group>"; };
 		A10000000000000000000050 /* ChatLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatLog.swift; sourceTree = "<group>"; };
+		A10000000000000000003422 /* ChatMediaService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMediaService.swift; sourceTree = "<group>"; };
 		A10000000000000000000051 /* Services.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services.swift; sourceTree = "<group>"; };
 		A10000000000000000000052 /* MockBackend.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockBackend.swift; sourceTree = "<group>"; };
 		A10000000000000000000053 /* SessionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionStore.swift; sourceTree = "<group>"; };
 		A10000000000000000000054 /* SupabaseHTTP.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupabaseHTTP.swift; sourceTree = "<group>"; };
 		A10000000000000000000055 /* SupabaseBackend.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupabaseBackend.swift; sourceTree = "<group>"; };
 		A10000000000000000000056 /* LiveSessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveSessionView.swift; sourceTree = "<group>"; };
+		A10000000000000000003424 /* ChatPhotoViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatPhotoViews.swift; sourceTree = "<group>"; };
 		A10000000000000000000057 /* ChatLogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatLogTests.swift; sourceTree = "<group>"; };
 		A10000000000000000000058 /* RealtimeClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RealtimeClient.swift; sourceTree = "<group>"; };
 		A10000000000000000000059 /* Config.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config.xcconfig; sourceTree = "<group>"; };
@@ -156,8 +163,11 @@
 		A10000000000000000000078 /* SpotCardViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpotCardViews.swift; sourceTree = "<group>"; };
 		A10000000000000000000079 /* SpotThreadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpotThreadTests.swift; sourceTree = "<group>"; };
 		A1000000000000000000007A /* ChatThread.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatThread.swift; sourceTree = "<group>"; };
+		A10000000000000000003420 /* ChatPhotos.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatPhotos.swift; sourceTree = "<group>"; };
 		A1000000000000000000007B /* ChatRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatRows.swift; sourceTree = "<group>"; };
 		A1000000000000000000007C /* ChatThreadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatThreadTests.swift; sourceTree = "<group>"; };
+		A10000000000000000003428 /* ChatPhotoEncoderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatPhotoEncoderTests.swift; sourceTree = "<group>"; };
+		A10000000000000000003426 /* ChatPhotoTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatPhotoTests.swift; sourceTree = "<group>"; };
 		A1000000000000000000007D /* ChatModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatModelTests.swift; sourceTree = "<group>"; };
 		A10000000000000000000930 /* SquadSync.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SquadSync.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000931 /* SquadSyncTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SquadSyncTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -260,6 +270,7 @@
 				A10000000000000000000980 /* Onboarding.swift */,
 				A10000000000000000000077 /* SpotThread.swift */,
 				A1000000000000000000007A /* ChatThread.swift */,
+				A10000000000000000003420 /* ChatPhotos.swift */,
 			);
 			path = Model;
 			sourceTree = "<group>";
@@ -275,6 +286,7 @@
 				A10000000000000000000011 /* VoiceRoomView.swift */,
 				A10000000000000000002003 /* SquadVoiceSheet.swift */,
 				A10000000000000000000056 /* LiveSessionView.swift */,
+				A10000000000000000003424 /* ChatPhotoViews.swift */,
 				A10000000000000000003003 /* SideThreadView.swift */,
 				A10000000000000000003101 /* SideThreadListView.swift */,
 				A10000000000000000000075 /* SquadHomeHeader.swift */,
@@ -320,6 +332,8 @@
 				A10000000000000000000079 /* SpotThreadTests.swift */,
 				A1000000000000000000007D /* ChatModelTests.swift */,
 				A1000000000000000000007C /* ChatThreadTests.swift */,
+				A10000000000000000003428 /* ChatPhotoEncoderTests.swift */,
+				A10000000000000000003426 /* ChatPhotoTests.swift */,
 			);
 			path = SquadSyncTests;
 			sourceTree = "<group>";
@@ -336,6 +350,7 @@
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000050 /* ChatLog.swift */,
+				A10000000000000000003422 /* ChatMediaService.swift */,
 				A10000000000000000000971 /* CheckInService.swift */,
 				A10000000000000000003203 /* PlaySessionService.swift */,
 				A10000000000000000003409 /* AvatarService.swift */,
@@ -509,6 +524,7 @@
 				A10000000000000000000027 /* MockStore.swift in Sources */,
 				A10000000000000000000032 /* VoiceRoomService.swift in Sources */,
 				A10000000000000000000040 /* ChatLog.swift in Sources */,
+				A10000000000000000003423 /* ChatMediaService.swift in Sources */,
 				A10000000000000000000041 /* Services.swift in Sources */,
 				A10000000000000000000042 /* MockBackend.swift in Sources */,
 				A10000000000000000000043 /* SessionStore.swift in Sources */,
@@ -516,6 +532,7 @@
 				A10000000000000000000045 /* SupabaseBackend.swift in Sources */,
 				A10000000000000000000048 /* RealtimeClient.swift in Sources */,
 				A10000000000000000000046 /* LiveSessionView.swift in Sources */,
+				A10000000000000000003425 /* ChatPhotoViews.swift in Sources */,
 				A10000000000000000000061 /* PushRoute.swift in Sources */,
 				A10000000000000000000065 /* PushCoordinator.swift in Sources */,
 				A10000000000000000003002 /* SideThreads.swift in Sources */,
@@ -549,6 +566,7 @@
 				A10000000000000000000990 /* Onboarding.swift in Sources */,
 				A10000000000000000000087 /* SpotThread.swift in Sources */,
 				A1000000000000000000008A /* ChatThread.swift in Sources */,
+				A10000000000000000003421 /* ChatPhotos.swift in Sources */,
 				A10000000000000000000085 /* SquadHomeHeader.swift in Sources */,
 				A10000000000000000000088 /* SpotCardViews.swift in Sources */,
 				A1000000000000000000008B /* ChatRows.swift in Sources */,
@@ -580,6 +598,8 @@
 				A10000000000000000000089 /* SpotThreadTests.swift in Sources */,
 				A1000000000000000000008D /* ChatModelTests.swift in Sources */,
 				A1000000000000000000008C /* ChatThreadTests.swift in Sources */,
+				A10000000000000000003429 /* ChatPhotoEncoderTests.swift in Sources */,
+				A10000000000000000003427 /* ChatPhotoTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -670,6 +690,7 @@
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = SquadSync/Info.plist;
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "SquadSync saves a photo to your library only when you tap Save.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "SquadSync uses the microphone only while you're in your group's voice room.";
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -698,6 +719,7 @@
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = SquadSync/Info.plist;
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "SquadSync saves a photo to your library only when you tap Save.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "SquadSync uses the microphone only while you're in your group's voice room.";
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;

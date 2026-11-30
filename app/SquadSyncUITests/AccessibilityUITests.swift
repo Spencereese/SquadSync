@@ -2498,6 +2498,19 @@ final class AccessibilityUITests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'chat.bubble.' AND (label CONTAINS 'Photo' OR label CONTAINS 'photos')"))
     }
 
+    /// The delivery caption on this bubble's own row. `caption(_:in:)` matches any
+    /// row, and while a photo is still sending your previous message keeps its
+    /// "Sent" (it's your latest *sent* message), so an app-wide "Sent" can be that
+    /// older row and say nothing about the photo.
+    private func rowCaption(_ text: String, of bubble: XCUIElement, in app: XCUIApplication) -> XCUIElement {
+        let token = bubble.identifier.dropFirst("chat.bubble.".count).split(separator: ".").first.map(String.init) ?? ""
+        return element("message-row-" + token, in: app)
+            .descendants(matching: .any)
+            .matching(identifier: "delivery-caption")
+            .matching(NSPredicate(format: "label == %@", text))
+            .firstMatch
+    }
+
     /// Taps the photos in a photo bubble, near the top: below them is the caption,
     /// whose tap selects the message instead of opening the viewer.
     private func tapPhoto(_ bubble: XCUIElement) {
@@ -2541,7 +2554,7 @@ final class AccessibilityUITests: XCTestCase {
         let sent = photoBubbles(in: app).firstMatch
         XCTAssertTrue(sent.waitForExistence(timeout: 10), "No photo bubble after Send")
         XCTAssertTrue(sent.label.contains("2 photos, New loadout"), sent.label)
-        XCTAssertTrue(caption("Sent", in: app).waitForExistence(timeout: 10), "The photo didn't say Sent")
+        XCTAssertTrue(rowCaption("Sent", of: sent, in: app).waitForExistence(timeout: 10), "The photo didn't say Sent")
         XCTAssertEqual(photoBubbles(in: app).count, 1)
         XCTAssertFalse(element("photo-tray", in: app).exists, "The tray stayed after Send")
         XCTAssertTrue(app.textFields["Message"].exists, "The composer didn't go back to Message")
@@ -2566,9 +2579,13 @@ final class AccessibilityUITests: XCTestCase {
         let progress = element("photo-upload-progress", in: app)
         XCTAssertTrue(progress.waitForExistence(timeout: 5), "No upload progress")
         XCTAssertTrue(waitForLabel(progress, "label BEGINSWITH 'Uploading'"), progress.label)
-        XCTAssertTrue(photoBubbles(in: app).firstMatch.exists, "The bubble shows while uploading")
+        let bubble = photoBubbles(in: app).firstMatch
+        XCTAssertTrue(bubble.exists, "The bubble shows while uploading")
         XCTAssertTrue(waitForLabel(progress, "value == '33%' OR value == '67%'", timeout: 8), "Progress didn't move: \(progress.value ?? "nil")")
-        XCTAssertTrue(caption("Sent", in: app).waitForExistence(timeout: 15), "It never finished")
+        // The photo's own row: "Bringing Jordan too…" keeps its "Sent" (your latest
+        // sent message until the photo lands) the whole time the photo uploads. Its
+        // status line is one element, so once it says Sent the progress is gone.
+        XCTAssertTrue(rowCaption("Sent", of: bubble, in: app).waitForExistence(timeout: 15), "It never finished")
         XCTAssertFalse(progress.exists, "Progress stayed after Sent")
         XCTAssertEqual(photoBubbles(in: app).count, 1)
     }
@@ -2584,7 +2601,7 @@ final class AccessibilityUITests: XCTestCase {
         XCTAssertTrue(retry.waitForExistence(timeout: 5))
         assertHitSize(retry.frame.height, "Retry is too short to hit")
         retry.tap()
-        XCTAssertTrue(caption("Sent", in: app).waitForExistence(timeout: 10), "The retried photo didn't say Sent")
+        XCTAssertTrue(rowCaption("Sent", of: photoBubbles(in: app).firstMatch, in: app).waitForExistence(timeout: 10), "The retried photo didn't say Sent")
         XCTAssertFalse(caption("Not delivered", in: app).exists)
         XCTAssertEqual(photoBubbles(in: app).count, 1, "Retry made a second photo bubble")
     }

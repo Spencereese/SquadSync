@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A10000000000000000003501 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000003500 /* Assets.xcassets */; };
 		3DB3DCAA7D5920D5B1E37C54 /* StreamVoiceEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9768416076EE12B49D30B4BA /* StreamVoiceEngine.swift */; };
 		4A491C23426854ED97D9F051 /* StreamVideo in Frameworks */ = {isa = PBXBuildFile; productRef = DBA3FD190BFC4DCE7C1205DD /* StreamVideo */; };
 		A10000000000000000000016 /* Chrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000001 /* Chrome.swift */; };
@@ -117,6 +118,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		A10000000000000000003500 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		9768416076EE12B49D30B4BA /* StreamVoiceEngine.swift */ = {isa = PBXFileReference; explicitFileType = sourcecode.swift; lastKnownFileType = sourcecode.swift; name = StreamVoiceEngine.swift; path = StreamVoiceEngine.swift; sourceTree = "<group>"; };
 		A10000000000000000000001 /* Chrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Chrome.swift; sourceTree = "<group>"; };
 		A10000000000000000000002 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
@@ -236,6 +238,7 @@
 				A10000000000000000000804 /* Screens */,
 				A10000000000000000000805 /* Store */,
 				A10000000000000000000808 /* Backend */,
+				A10000000000000000003500 /* Assets.xcassets */,
 				A10000000000000000000003 /* Info.plist */,
 				A10000000000000000000066 /* SquadSync.entitlements */,
 				A10000000000000000000012 /* SquadSyncApp.swift */,
@@ -515,6 +518,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000000000000000003501 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -704,6 +708,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = A10000000000000000000989 /* Base.xcconfig */;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = SquadSync/SquadSync.entitlements;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_TESTABILITY = YES;
@@ -733,6 +738,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = A10000000000000000000989 /* Base.xcconfig */;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = SquadSync/SquadSync.entitlements;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_TESTABILITY = NO;

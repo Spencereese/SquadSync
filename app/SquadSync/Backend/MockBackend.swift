@@ -312,6 +312,26 @@ final class MockChatService: ChatService {
         return clearStored(at: index)
     }
 
+    /// Someone else bumps a message (UI tests: `-mock-remote-bump`), through the
+    /// same guard as any bump. The next poll reads it, as the realtime INSERT
+    /// would bring it. Nil when the guard refuses it or the original isn't stored.
+    @discardableResult
+    func remoteBump(of originalId: UUID, by senderId: UUID, id: UUID = UUID()) -> RemoteMessage? {
+        guard let original = stored.first(where: { $0.id == originalId }) else { return nil }
+        let bump = RemoteMessage(
+            id: id,
+            squadId: original.squadId,
+            senderId: senderId,
+            body: ChatBump.body(original: original.entry()),
+            sentAt: now(),
+            kind: .bump,
+            bumpOfId: originalId
+        )
+        guard let accepted = try? guardBump(bump) else { return nil }
+        stored.append(accepted)
+        return accepted
+    }
+
     /// What the RPC does to the row and to what quotes it. Idempotent.
     private func clearStored(at index: Int) -> Date {
         if let gone = stored[index].deletedAt { return gone }
@@ -732,6 +752,9 @@ enum ChatPolishSeed {
     /// `-mock-bump-seed`: Alex bumped "Who's on tonight?" a minute ago, so that
     /// message can't be bumped again for 10 minutes.
     static let bumpOfQuestion = id(0x40)
+    /// `-mock-remote-bump <s>`: Jordan bumps "Who's on tonight?" live, that
+    /// many seconds after the chat starts.
+    static let liveBumpOfQuestion = id(0x41)
 
     static func bump(squadId: UUID, now: Date) -> RemoteMessage {
         RemoteMessage(

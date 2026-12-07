@@ -133,6 +133,10 @@ final class LiveSessionModel {
     /// even when it's the same one as last time.
     private(set) var highlightSerial = 0
     @ObservationIgnored private var highlightTask: Task<Void, Never>?
+    /// Someone else's bumps that just arrived live (`ChatBumpArrival`). Their
+    /// cards are outlined for a few seconds; the list doesn't move for them.
+    private(set) var freshBumps: Set<UUID> = []
+    @ObservationIgnored private var freshBumpTasks: [UUID: Task<Void, Never>] = [:]
     /// A short confirmation, like "Copied".
     var chatToast = ""
     /// Copies text to the clipboard. Tests swap it out.
@@ -1206,6 +1210,7 @@ final class LiveSessionModel {
         if log.entries.contains(where: { $0.id == id && $0.isUnsent }) { return }
         let emoji = SquadReaction.emoji(for: reaction)
         let changes = board.toggle(messageId: id, userId: session.userId, emoji: emoji)
+        if !changes.isEmpty { SQHaptics.play(chat: ChatFeedback.haptic(for: .reacted)) }
         do {
             let chat = chatService(session)
             for change in changes {
@@ -2175,6 +2180,43 @@ final class LiveSessionModel {
         }
     }
 
+    /// Live rows are about to go in: outline someone else's new bumps and tap
+    /// once. `known` is what the chat held before these rows.
+    private func noteBumpArrivals(_ entries: [ChatEntry], known: Set<UUID>, chatWasLoaded: Bool) {
+        let fresh = ChatBumpArrival.fresh(incoming: entries, known: known, viewerId: chatViewerId, chatWasLoaded: chatWasLoaded)
+        guard !fresh.isEmpty else { return }
+        freshBumps.formUnion(fresh)
+        SQHaptics.play(chat: ChatFeedback.haptic(for: .bumpArrived))
+        for id in fresh {
+            freshBumpTasks[id]?.cancel()
+            freshBumpTasks[id] = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(ChatBumpArrival.seconds * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                self?.freshBumps.remove(id)
+                self?.freshBumpTasks[id] = nil
+            }
+        }
+    }
+
+    @ObservationIgnored private var remoteBumpScheduled = false
+
+    /// DEBUG `-mock-remote-bump <s>`: that many seconds after the chat starts,
+    /// Jordan bumps "Who's on tonight?" on the mock server, and the chat reads it
+    /// at once, as the realtime INSERT would bring it live.
+    private func scheduleDebugRemoteBump() {
+        #if DEBUG
+        guard !remoteBumpScheduled, let chat = mockChatService,
+              let text = LaunchOptions.flag("-mock-remote-bump", in: ProcessInfo.processInfo.arguments),
+              let delay = Double(text) else { return }
+        remoteBumpScheduled = true
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            chat.remoteBump(of: ChatPolishSeed.question, by: SpotSeed.jordan, id: ChatPolishSeed.liveBumpOfQuestion)
+            await self?.pollNow()
+        }
+        #endif
+    }
+
     // MARK: Unsend (0036)
 
     /// Long-press Unsend: opens the confirm, never unsends straight away.
@@ -2824,6 +2866,7 @@ final class LiveSessionModel {
         switch OutboundSend.result(receipt: receipt, error: error) {
         case .sent:
             log.markSent(id: message.id)
+            if message.kind == .bump { SQHaptics.play(chat: ChatFeedback.haptic(for: .bumpSent)) }
             outbox.remove(id: message.id, squadId: message.squadId, userId: message.senderId)
             photoUploads[message.id] = nil
             recoverAfterSend()
@@ -2850,10 +2893,12 @@ final class LiveSessionModel {
                 outbox.remove(id: message.id, squadId: message.squadId, userId: message.senderId)
                 if refusal == .unavailable { chatCaps.bumps = false }
                 if followSend == message.id { followSend = nil }
+                SQHaptics.play(chat: ChatFeedback.haptic(for: .bumpRefused))
                 showToast(refusal.text)
                 return
             }
             log.markFailed(id: message.id)
+            SQHaptics.play(chat: ChatFeedback.haptic(for: .sendFailed))
             if let error {
                 report(error)
                 sendFailureStatus = status
@@ -3101,7 +3146,7 @@ final class LiveSessionModel {
         let ready = pendingOpen.chatReady
         chatOpenLog.info("target set \(messageId.uuidString, privacy: .public) chatReady=\(ready, privacy: .public)")
         if let id = pendingOpen.request(messageId) {
-            openTask = Task { await openMessage(id) }
+            openTask = Task { await openMessage(id, highlight: true) }
         }
     }
 
@@ -3113,7 +3158,7 @@ final class LiveSessionModel {
         let held = pendingOpen.target
         chatOpenLog.info("chat load done, held=\(held?.uuidString ?? "none", privacy: .public)")
         if let id = pendingOpen.chatLoaded() {
-            await openMessage(id)
+            await openMessage(id, highlight: true)
         }
     }
 
@@ -3324,6 +3369,7 @@ final class LiveSessionModel {
             beginPoll(session)
             startMockTyping()
             scheduleDebugRemoteUnsend()
+            scheduleDebugRemoteBump()
             return
         }
         let client = RealtimeClient()
@@ -3353,6 +3399,7 @@ final class LiveSessionModel {
         case .message(let message):
             guard message.squadId == squad?.id else { return }
             let entry = message.entry()
+            noteBumpArrivals([entry], known: Set(log.entries.map(\.id)), chatWasLoaded: chatLoad == .loaded)
             log.ingest([entry])
             // An UPDATE that unsent it (0036) arrives here too; it never pushes.
             if message.deletedAt != nil {
@@ -3426,6 +3473,7 @@ final class LiveSessionModel {
             #if DEBUG
             let changed = merged != log
             #endif
+            noteBumpArrivals(entries, known: Set(log.entries.map(\.id)), chatWasLoaded: chatLoad == .loaded)
             let newlyUnsent = rows.filter { row in
                 row.deletedAt != nil && log.entries.contains { $0.id == row.id && !$0.isUnsent }
             }.map(\.id)
@@ -4417,7 +4465,8 @@ struct LiveSessionView: View {
             .onChange(of: model.highlightSerial) { _, _ in
                 guard let id = model.highlightedMessage else { return }
                 model.scrollHold.endHold()
-                model.scrollHold.jumped(toBottom: false)
+                // A push for the newest message (the usual one) stays pinned to the bottom.
+                model.scrollHold.jumped(toBottom: id == model.log.ordered.last?.id)
                 proxy.scrollTo(id, anchor: .center)
             }
             // The viewer scheduled a play session: bring its card into view.
@@ -5834,6 +5883,11 @@ struct LiveSessionView: View {
     private func bumpRow(_ bubble: ChatBubble, card: ChatBumpCard) -> some View {
         let entry = bubble.entry
         let shape = RoundedRectangle(cornerRadius: SQRadius.l, style: .continuous)
+        // Someone else's bump that just landed, or the card a push just opened:
+        // outlined in the accent for a few seconds so it reads as "look here".
+        let fresh = model.freshBumps.contains(entry.id)
+        let highlighted = model.highlightedMessage == entry.id
+        let outlined = fresh || highlighted
         return VStack(alignment: .center, spacing: 2) {
             Button {
                 Task { await model.openBumped(card.originalId) }
@@ -5864,15 +5918,18 @@ struct LiveSessionView: View {
                 }
                 .padding(SQSpace.m)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .background(outlined ? SQColor.accent.opacity(0.14) : SQColor.surface2, in: shape)
                 .background(SQColor.surface2, in: shape)
-                .overlay { shape.stroke(SQColor.hairline, lineWidth: 1) }
+                .overlay { shape.stroke(outlined ? SQColor.accent : SQColor.hairline, lineWidth: outlined ? 3 : 1) }
                 .opacity(entry.delivery == .failed ? 0.6 : 1)
                 .contentShape(shape)
+                .animation(MotionPolicy.current(systemReduceMotion: systemReduceMotion).movesContent ? .easeOut(duration: 0.25) : nil, value: outlined)
             }
             .buttonStyle(.plain)
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel(ChatSpeech.bubble(bubble))
+            .accessibilityValue(ChatBumpArrival.value(highlighted: highlighted, fresh: fresh))
             .accessibilityHint(card.hint)
             .accessibilityIdentifier(ChatBumpJump.cardIdentifier)
             // Your own bump can be unsent too (long-press, or a VoiceOver action).

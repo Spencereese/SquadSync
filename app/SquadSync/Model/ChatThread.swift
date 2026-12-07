@@ -561,6 +561,71 @@ enum ChatBumpJump {
     static let highlightedValue = "Highlighted"
 }
 
+/// Which haptic a chat moment gets. Few, and only where something changed that
+/// you might not be looking at. Send itself taps on the button; a plain message
+/// arriving is silent (that's what the push and the unread pill are for).
+enum ChatFeedback {
+    enum Event: Equatable, CaseIterable {
+        /// Your message or bump was refused or couldn't go out.
+        case sendFailed
+        /// You added or took back a reaction.
+        case reacted
+        /// Your bump reached the server.
+        case bumpSent
+        /// The server said no to your bump (too soon, already bumped…).
+        case bumpRefused
+        /// Someone else's bump landed while the chat was open.
+        case bumpArrived
+    }
+
+    enum Haptic: Equatable {
+        case tap
+        case selection
+        case success
+        case warning
+    }
+
+    static func haptic(for event: Event) -> Haptic {
+        switch event {
+        case .sendFailed, .bumpRefused: .warning
+        case .reacted: .selection
+        case .bumpSent: .success
+        case .bumpArrived: .tap
+        }
+    }
+}
+
+/// Someone else's bump landing while you're in the chat. A bump is meant to get
+/// attention, so the card that arrives live is outlined in the accent color for
+/// a few seconds (and its accessibility value says New bump), with one light
+/// haptic, instead of looking like any other row. Pure, so the rule is tested.
+enum ChatBumpArrival {
+    /// How long a fresh bump card stays outlined.
+    static let seconds: TimeInterval = 6
+    /// The card's accessibility value while it's outlined.
+    static let freshValue = "New bump"
+
+    /// Bumps by someone else that weren't in the chat before this read. Nothing
+    /// counts until the chat's first load is done (history isn't news), and your
+    /// own bump never does (you made it; it follows you to the bottom instead).
+    static func fresh(incoming: [ChatEntry], known: Set<UUID>, viewerId: UUID?, chatWasLoaded: Bool) -> [UUID] {
+        guard chatWasLoaded else { return [] }
+        var seen = Set<UUID>()
+        return incoming.compactMap { entry in
+            guard entry.kind == .bump, entry.senderId != viewerId, entry.delivery == .sent,
+                  !entry.isUnsent, !known.contains(entry.id), seen.insert(entry.id).inserted else { return nil }
+            return entry.id
+        }
+    }
+
+    /// The card's accessibility value: Highlighted wins (you just jumped to it),
+    /// then New bump, then nothing.
+    static func value(highlighted: Bool, fresh: Bool) -> String {
+        if highlighted { return ChatBumpJump.highlightedValue }
+        return fresh ? freshValue : ""
+    }
+}
+
 /// Bumps (0032): the card, the body a bump row carries, and what the server's
 /// refusals mean. Pure, so the rules are unit tested.
 enum ChatBump {

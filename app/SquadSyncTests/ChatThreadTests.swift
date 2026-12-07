@@ -964,3 +964,89 @@ final class ChatBumpMockServerTests: XCTestCase {
         XCTAssertEqual(receipt, .stored)
     }
 }
+
+/// Beta chat polish: someone else's bump arriving live is outlined (and says
+/// New bump), the haptics chat moments get, and the mock's live bump goes
+/// through the same guard as any bump.
+final class ChatBumpArrivalTests: XCTestCase {
+    private let me = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+    private let alex = UUID(uuidString: "00000000-0000-0000-0000-000000000012")!
+    private let squad = ChatSeed.squadId
+    private let start = Date(timeIntervalSince1970: 1_794_949_440)
+
+    private func entry(_ sender: UUID, kind: MessageKind = .bump, delivery: Delivery = .sent, unsent: Bool = false, id: UUID = UUID()) -> ChatEntry {
+        ChatEntry(id: id, senderId: sender, body: "Bumped: x", sentAt: start, delivery: delivery, kind: kind, bumpOfId: kind == .bump ? UUID() : nil, deletedAt: unsent ? start : nil)
+    }
+
+    func testOnlySomeoneElsesNewBumpIsFresh() {
+        let theirs = entry(alex)
+        let mine = entry(me)
+        let text = entry(alex, kind: .text)
+        let photo = entry(alex, kind: .photo)
+        let fresh = ChatBumpArrival.fresh(incoming: [theirs, mine, text, photo], known: [], viewerId: me, chatWasLoaded: true)
+        XCTAssertEqual(fresh, [theirs.id], "Your own bump and plain messages are never outlined")
+    }
+
+    func testABumpAlreadyInTheChatIsNotFreshAgain() {
+        let theirs = entry(alex)
+        XCTAssertEqual(ChatBumpArrival.fresh(incoming: [theirs], known: [theirs.id], viewerId: me, chatWasLoaded: true), [],
+                       "A poll re-reading a bump it already had doesn't outline it again")
+    }
+
+    func testHistoryBeforeTheFirstLoadIsNotNews() {
+        XCTAssertEqual(ChatBumpArrival.fresh(incoming: [entry(alex)], known: [], viewerId: me, chatWasLoaded: false), [])
+    }
+
+    func testUnsentOrUndeliveredBumpsAreNotFresh() {
+        let unsent = entry(alex, unsent: true)
+        let sending = entry(alex, delivery: .sending)
+        XCTAssertEqual(ChatBumpArrival.fresh(incoming: [unsent, sending], known: [], viewerId: me, chatWasLoaded: true), [])
+    }
+
+    func testTheSameBumpTwiceInOneReadIsOneArrival() {
+        let theirs = entry(alex)
+        XCTAssertEqual(ChatBumpArrival.fresh(incoming: [theirs, theirs], known: [], viewerId: me, chatWasLoaded: true), [theirs.id])
+    }
+
+    func testWithoutAViewerEveryonesBumpCounts() {
+        let theirs = entry(alex)
+        XCTAssertEqual(ChatBumpArrival.fresh(incoming: [theirs], known: [], viewerId: nil, chatWasLoaded: true), [theirs.id])
+    }
+
+    func testTheCardsValueSaysHighlightedThenNewBumpThenNothing() {
+        XCTAssertEqual(ChatBumpArrival.value(highlighted: true, fresh: true), ChatBumpJump.highlightedValue)
+        XCTAssertEqual(ChatBumpArrival.value(highlighted: false, fresh: true), "New bump")
+        XCTAssertEqual(ChatBumpArrival.value(highlighted: false, fresh: false), "")
+        XCTAssertGreaterThanOrEqual(ChatBumpArrival.seconds, 3, "Long enough to notice")
+        XCTAssertLessThanOrEqual(ChatBumpArrival.seconds, 10, "Short enough not to linger")
+    }
+
+    func testChatHaptics() {
+        XCTAssertEqual(ChatFeedback.haptic(for: .bumpArrived), .tap)
+        XCTAssertEqual(ChatFeedback.haptic(for: .bumpSent), .success)
+        XCTAssertEqual(ChatFeedback.haptic(for: .bumpRefused), .warning)
+        XCTAssertEqual(ChatFeedback.haptic(for: .sendFailed), .warning)
+        XCTAssertEqual(ChatFeedback.haptic(for: .reacted), .selection)
+        XCTAssertEqual(ChatFeedback.Event.allCases.count, 5, "A new chat moment needs its haptic decided here")
+    }
+
+    @MainActor
+    func testTheMocksLiveBumpGoesThroughTheGuard() async throws {
+        let chat = MockChatService()
+        var clock = start
+        chat.now = { clock }
+        let original = UUID()
+        chat.seed(RemoteMessage(id: original, squadId: squad, senderId: me, body: "Who's on tonight?", sentAt: start.addingTimeInterval(-600)))
+        let bump = try XCTUnwrap(chat.remoteBump(of: original, by: alex))
+        XCTAssertEqual(bump.kind, .bump)
+        XCTAssertEqual(bump.bumpOfId, original)
+        XCTAssertEqual(bump.senderId, alex)
+        XCTAssertEqual(bump.body, "Bumped: Who's on tonight?")
+        XCTAssertEqual(bump.sentAt, start, "The server's clock")
+        let rows = try await chat.history(squadId: squad)
+        XCTAssertEqual(rows.last?.id, bump.id, "The bump is the newest row")
+        clock = start.addingTimeInterval(120)
+        XCTAssertNil(chat.remoteBump(of: original, by: me), "Bumped in the last 10 minutes: refused like any bump")
+        XCTAssertNil(chat.remoteBump(of: UUID(), by: alex), "No original, no bump")
+    }
+}

@@ -2321,6 +2321,41 @@ final class AccessibilityUITests: XCTestCase {
         return true
     }
 
+    /// Receiver side and sender side in one run, mocked: the mock server stands in
+    /// for Supabase and the poll for the realtime INSERT. `-mock-remote-bump 3`
+    /// has Jordan bump Alex's "Who's on tonight?" 3 s after the chat starts. The
+    /// card lands outlined (value New bump) on screen at the bottom, clears by
+    /// itself, and a tap outlines the original. Then you bump Sam's reply: your
+    /// own card posts and is never "new".
+    func testSomeoneElsesBumpLandsOutlinedAndYourBumpPostsToo() {
+        let app = launchChat("chatPolish", extra: ["-mock-remote-bump", "3"])
+        let theirs = bumpCards(in: app).matching(NSPredicate(format: "label BEGINSWITH %@", "Jordan bumped a message. Alex: Who's on tonight?")).firstMatch
+        XCTAssertTrue(waitUntil(timeout: 20) { theirs.exists && (theirs.value as? String) == "New bump" },
+                      "Jordan's bump didn't land outlined: \(theirs.exists ? "value=\(theirs.value ?? "nil")" : "no card")")
+        XCTAssertTrue(waitUntil(timeout: 3) { theirs.isHittable }, "The new bump isn't on screen at the bottom: \(theirs.frame)")
+        assertHitTarget(theirs, "Jordan's bump card")
+        XCTAssertEqual(bumpCards(in: app).count, 1, "One bump, one card")
+        // The outline is a moment, not a state.
+        XCTAssertTrue(waitUntil(timeout: 12) { ((theirs.value as? String) ?? "").isEmpty },
+                      "The new-bump outline never cleared: value=\(theirs.value ?? "nil")")
+        // Tapping it still jumps to and outlines the original.
+        let list = app.scrollViews["message-list"]
+        theirs.tap()
+        let question = bubble(Polish.question, in: app)
+        XCTAssertTrue(waitUntil(timeout: 10) {
+            question.exists && question.frame.intersects(list.frame) && (question.value as? String) == "Highlighted"
+        }, "Jordan's card didn't jump to the original: \(question.exists ? "\(question.frame) value=\(question.value ?? "nil")" : "not loaded")")
+        // Sender side: your bump of Sam's reply posts a card, never outlined as new.
+        guard bumpFromLongPress(Polish.reply, in: app) else { return }
+        let mine = bumpCards(in: app).matching(NSPredicate(format: "label BEGINSWITH %@", "You bumped a message.")).firstMatch
+        XCTAssertTrue(mine.waitForExistence(timeout: 5), "Your bump didn't post a card")
+        XCTAssertTrue(waitUntil(timeout: 5) { mine.isHittable }, "The list didn't follow your bump to the bottom")
+        XCTAssertNotEqual(mine.value as? String, "New bump", "Your own bump isn't news to you")
+        XCTAssertEqual(bumpCards(in: app).count, 2)
+        XCTAssertFalse(chatToast("You just bumped something. Try again in a minute.", in: app).exists,
+                       "Jordan's bump must not count against your minute")
+    }
+
     func testLongPressBumpPostsACardAsTheNewestMessage() {
         let app = launchChat("chatPolish")
         XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))

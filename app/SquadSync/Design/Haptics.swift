@@ -25,6 +25,18 @@ enum SQHaptics {
             && environment["XCTestSessionIdentifier"] == nil
     }
 
+    /// A chat moment's haptic (`ChatFeedback`).
+    @MainActor
+    @discardableResult
+    static func play(chat haptic: ChatFeedback.Haptic) -> Bool {
+        switch haptic {
+        case .tap: play(Kind.tap)
+        case .selection: play(Kind.selection)
+        case .success: play(Kind.success)
+        case .warning: play(Kind.warning)
+        }
+    }
+
     /// Returns true when feedback was sent. Tests use the return value only.
     @MainActor
     @discardableResult

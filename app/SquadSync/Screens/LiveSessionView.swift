@@ -4382,7 +4382,7 @@ struct LiveSessionView: View {
                 }
                 .overlay(alignment: .bottomTrailing) {
                     if ChatJump.shows(pinned: pinnedToBottom, hasMessages: !model.log.entries.isEmpty), !showsRoster {
-                        ChatJumpButton(newCount: unreadForViewer) {
+                        ChatJumpButton(newCount: unreadForViewer, bumper: unreadBumperName) {
                             pinnedToBottom = true
                             scrollChatToBottom(proxy)
                             if ChatCatchUp.requests(becamePinned: false, tappedNewMessages: true) {
@@ -4657,6 +4657,10 @@ struct LiveSessionView: View {
 
     private var unreadForViewer: Int {
         model.log.unreadCount(viewerId: model.chatViewerId ?? UUID())
+    }
+
+    private var unreadBumperName: String? {
+        model.log.unreadBumper(viewerId: model.chatViewerId ?? UUID()).map { model.senderName($0) }
     }
 
     /// Thread rows with day separators, the unread divider, and message groups.

@@ -2395,6 +2395,27 @@ final class AccessibilityUITests: XCTestCase {
                        "Jordan's bump must not count against your minute")
     }
 
+    /// Scrolled up when Jordan's bump lands (mock server, `-mock-remote-bump 8`):
+    /// the jump pill says who bumped instead of only a count, and tapping it
+    /// brings you down to the card.
+    func testABumpWhileScrolledUpNamesTheBumperOnTheJumpPill() {
+        let app = launchChat("chatPolish", extra: ["-mock-remote-bump", "8"])
+        let latest = element(Polish.reply, in: app)
+        XCTAssertTrue(latest.waitForExistence(timeout: 15))
+        let list = app.scrollViews["message-list"]
+        for _ in 0..<4 { list.swipeDown() }
+        let jump = app.buttons["jump-to-latest"]
+        XCTAssertTrue(jump.waitForExistence(timeout: 5), "Jump to latest didn't show after scrolling up")
+        XCTAssertTrue(waitUntil(timeout: 20) { jump.exists && jump.label.hasPrefix("Jordan bumped a message, ") },
+                      "The pill didn't name the bumper: \(jump.exists ? jump.label : "no pill")")
+        XCTAssertTrue(jump.label.hasSuffix("jump to latest"), jump.label)
+        assertHitTarget(jump, "The jump pill")
+        jump.tap()
+        let card = bumpCards(in: app).matching(NSPredicate(format: "label BEGINSWITH %@", "Jordan bumped a message.")).firstMatch
+        XCTAssertTrue(waitUntil(timeout: 5) { card.exists && card.isHittable }, "Jumping didn't bring Jordan's bump on screen")
+        XCTAssertTrue(jump.waitForNonExistence(timeout: 5), "The pill stayed after jumping")
+    }
+
     func testLongPressBumpPostsACardAsTheNewestMessage() {
         let app = launchChat("chatPolish")
         XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))

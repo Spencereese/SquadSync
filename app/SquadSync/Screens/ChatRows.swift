@@ -267,6 +267,8 @@ struct ChatReplyBanner: View {
 /// Floats over the bottom of the list while you're scrolled up.
 struct ChatJumpButton: View {
     let newCount: Int
+    /// Who sent the newest unread bump, if any.
+    var bumper: String? = nil
     let action: () -> Void
 
     var body: some View {
@@ -274,7 +276,11 @@ struct ChatJumpButton: View {
             HStack(spacing: SQSpace.xs) {
                 Image(systemName: "arrow.down")
                     .accessibilityHidden(true)
-                Text(ChatJump.title(newCount: newCount))
+                if bumper != nil {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .accessibilityHidden(true)
+                }
+                Text(ChatJump.title(newCount: newCount, bumper: bumper))
                     .fixedSize(horizontal: false, vertical: true)
             }
             .font(SQType.label)
@@ -286,7 +292,7 @@ struct ChatJumpButton: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(ChatJump.label(newCount: newCount))
+        .accessibilityLabel(ChatJump.label(newCount: newCount, bumper: bumper))
         .accessibilityIdentifier("jump-to-latest")
     }
 }

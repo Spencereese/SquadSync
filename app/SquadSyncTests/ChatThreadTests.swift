@@ -1038,6 +1038,26 @@ final class ChatBumpArrivalTests: XCTestCase {
         XCTAssertFalse(ChatComposer.canSend(draft: "gg", photos: 1, preparing: true), "Not while photos are still being prepared")
     }
 
+    func testThePillNamesWhoBumpedWhileTheBumpIsUnread() {
+        var log = ChatLog()
+        let jordan = UUID()
+        let older = ChatEntry(id: UUID(), senderId: alex, body: "Bumped: a", sentAt: start.addingTimeInterval(-60), delivery: .sent, kind: .bump, bumpOfId: UUID())
+        let newest = ChatEntry(id: UUID(), senderId: jordan, body: "Bumped: b", sentAt: start, delivery: .sent, kind: .bump, bumpOfId: UUID())
+        let mine = ChatEntry(id: UUID(), senderId: me, body: "Bumped: c", sentAt: start.addingTimeInterval(30), delivery: .sent, kind: .bump, bumpOfId: UUID())
+        let text = ChatEntry(id: UUID(), senderId: alex, body: "gg", sentAt: start.addingTimeInterval(40), delivery: .sent)
+        log.ingest([text, mine, newest, older])
+        XCTAssertEqual(log.unreadBumper(viewerId: me), jordan, "The newest unread bump by someone else, not yours")
+        log.markRead(at: start)
+        XCTAssertNil(log.unreadBumper(viewerId: me), "Read up to the bump: the pill stops naming it")
+        XCTAssertNil(ChatLog().unreadBumper(viewerId: me))
+
+        XCTAssertEqual(ChatJump.title(newCount: 2, bumper: "Jordan"), "Jordan bumped")
+        XCTAssertEqual(ChatJump.label(newCount: 2, bumper: "Jordan"), "Jordan bumped a message, 2 new messages, jump to latest")
+        XCTAssertEqual(ChatJump.label(newCount: 0, bumper: "Jordan"), "Jordan bumped a message, jump to latest")
+        XCTAssertEqual(ChatJump.label(newCount: 1), "1 new message, jump to latest", "No bump: unchanged")
+        XCTAssertEqual(ChatJump.title(newCount: 0), "Latest")
+    }
+
     func testChatHaptics() {
         XCTAssertEqual(ChatFeedback.haptic(for: .bumpArrived), .tap)
         XCTAssertEqual(ChatFeedback.haptic(for: .bumpSent), .success)

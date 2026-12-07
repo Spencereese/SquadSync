@@ -66,6 +66,15 @@ struct ChatLog: Equatable {
         }.count
     }
 
+    /// Who sent the newest unread bump (someone else's, not unsent), for the
+    /// jump pill: "Jordan bumped". Nil when there's no unread bump.
+    func unreadBumper(viewerId: UUID) -> UUID? {
+        ordered.last { entry in
+            entry.kind == .bump && entry.senderId != viewerId && entry.delivery == .sent
+                && !entry.isUnsent && isUnread(entry)
+        }?.senderId
+    }
+
     mutating func beginSend(id: UUID, senderId: UUID, body: String, now: Date, replyToId: UUID? = nil, kind: MessageKind = .text, bumpOfId: UUID? = nil, attachments: [ChatAttachment] = []) {
         if let index = entries.firstIndex(where: { $0.id == id }) {
             entries[index].delivery = .sending

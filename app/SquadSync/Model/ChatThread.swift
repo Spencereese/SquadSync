@@ -846,16 +846,21 @@ enum ChatJump {
         !pinned && hasMessages
     }
 
-    static func label(newCount: Int) -> String {
-        switch newCount {
+    /// `bumper` is who sent the newest unread bump: the pill says so, since a
+    /// bump is someone asking for attention, not just one more message.
+    static func label(newCount: Int, bumper: String? = nil) -> String {
+        let jump: String = switch newCount {
         case 0: "Jump to latest"
         case 1: "1 new message, jump to latest"
         default: "\(newCount) new messages, jump to latest"
         }
+        guard let bumper else { return jump }
+        return "\(bumper) bumped a message, \(jump.prefix(1).lowercased() + jump.dropFirst())"
     }
 
-    static func title(newCount: Int) -> String {
-        newCount == 0 ? "Latest" : "\(newCount) new"
+    static func title(newCount: Int, bumper: String? = nil) -> String {
+        if let bumper { return "\(bumper) bumped" }
+        return newCount == 0 ? "Latest" : "\(newCount) new"
     }
 }
 

@@ -16,6 +16,26 @@ export function missingApnsSecrets(env: Record<string, string | undefined>): str
   );
 }
 
+/// App bundle ids this project sends push to. A token registered by one of
+/// these apps is sent with that bundle id as apns-topic (0039 records it on
+/// sq8_device_tokens.bundle_id). Anything else, or no recorded bundle, uses
+/// the APNS_BUNDLE_ID secret, as before. Keep in step with the iOS app's
+/// PushBundle.known.
+export const knownApnsBundleIds: readonly string[] = [
+  "com.spencereese.squadsync",
+  "com.example.codSquadApp",
+];
+
+/// The apns-topic for one device token.
+export function apnsTopicFor(
+  tokenBundleId: string | null | undefined,
+  fallbackBundleId: string,
+): string {
+  const candidate = (tokenBundleId ?? "").trim();
+  if (!candidate || candidate === fallbackBundleId) return fallbackBundleId;
+  return knownApnsBundleIds.includes(candidate) ? candidate : fallbackBundleId;
+}
+
 /// The same fields the iOS app parses from a tap, including a cold launch.
 export function buildApnsPayload(input: {
   squadId: string;

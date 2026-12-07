@@ -264,16 +264,20 @@ final class SupabaseProfileService: ProfileService {
 final class SupabaseSquadService: SquadService {
     private let http: SupabaseHTTP
     private let presence: FunctionPresence
+    /// The running app's bundle id, sent with the push token (0039).
+    private let deviceBundleIdentifier: String?
 
     init(
         config: BackendConfig,
         accessToken: String,
         refresher: TokenRefreshing? = nil,
         transport: HTTPTransport = URLSessionTransport.shared,
-        presence: FunctionPresence = .shared
+        presence: FunctionPresence = .shared,
+        deviceBundleIdentifier: String? = Bundle.main.bundleIdentifier
     ) {
         self.http = SupabaseHTTP(config: config, accessToken: accessToken, transport: transport, refresher: refresher)
         self.presence = presence
+        self.deviceBundleIdentifier = deviceBundleIdentifier
     }
 
     /// One real POST to an RPC that may not be migrated yet. 404 / PGRST202
@@ -375,6 +379,30 @@ final class SupabaseSquadService: SquadService {
     }
 
     func registerPushToken(_ token: String) async throws {
+        // 0039: also say which app this is, so the sender can use that bundle id
+        // as the APNs topic. A server without 0039 answers the 3-argument call
+        // with PGRST202 (notSetUp); then the old 2-argument call registers the
+        // token as before, and the bundle argument is skipped for the session.
+        // Only the old call's answer marks the register function itself missing.
+        let bundle = PushBundle.normalized(deviceBundleIdentifier)
+        if let bundle, !presence.isMissing(FunctionPresence.registerDeviceTokenBundle) {
+            let body = try BackendJSON.encoder.encode(
+                DeviceTokenBody(deviceToken: token, devicePlatform: "ios", deviceBundleId: bundle)
+            )
+            do {
+                _ = try await http.send(
+                    path: "rest/v1/rpc/\(FunctionPresence.registerDeviceToken)",
+                    method: "POST",
+                    body: body,
+                    feature: .squad,
+                    optional: true
+                )
+                return
+            } catch let failure as BackendFailure {
+                guard case .notSetUp = failure else { throw failure }
+                presence.markMissing(FunctionPresence.registerDeviceTokenBundle)
+            }
+        }
         let body = try BackendJSON.encoder.encode(DeviceTokenBody(deviceToken: token, devicePlatform: "ios"))
         _ = try await callOptionalRPC(FunctionPresence.registerDeviceToken, body: body)
     }
@@ -511,9 +539,19 @@ final class SupabaseSquadService: SquadService {
     private struct DeviceTokenBody: Encodable {
         let deviceToken: String
         let devicePlatform: String
+        /// Omitted (not null) when nil, so the body is the old 2-argument call.
+        var deviceBundleId: String? = nil
         enum CodingKeys: String, CodingKey {
             case deviceToken = "device_token"
             case devicePlatform = "device_platform"
+            case deviceBundleId = "device_bundle_id"
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(deviceToken, forKey: .deviceToken)
+            try container.encode(devicePlatform, forKey: .devicePlatform)
+            try container.encodeIfPresent(deviceBundleId, forKey: .deviceBundleId)
         }
     }
 

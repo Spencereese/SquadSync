@@ -1,5 +1,5 @@
 import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { buildApnsPayload, missingApnsSecrets } from "./apns.ts";
+import { apnsTopicFor, buildApnsPayload, missingApnsSecrets } from "./apns.ts";
 
 Deno.test("a message tap carries the squad and the message", () => {
   const payload = buildApnsPayload({
@@ -36,4 +36,19 @@ Deno.test("the APNs key names are the human gate", () => {
     }),
     [],
   );
+});
+
+Deno.test("apns-topic follows the bundle that registered the token", () => {
+  const fallback = "com.spencereese.squadsync";
+  // Not recorded (server without 0039, or an older build): the secret, as before.
+  assertEquals(apnsTopicFor(undefined, fallback), fallback);
+  assertEquals(apnsTopicFor(null, fallback), fallback);
+  assertEquals(apnsTopicFor("  ", fallback), fallback);
+  // A known app.
+  assertEquals(apnsTopicFor("com.example.codSquadApp", fallback), "com.example.codSquadApp");
+  assertEquals(apnsTopicFor("com.spencereese.squadsync", fallback), "com.spencereese.squadsync");
+  // Unknown bundles never become a topic.
+  assertEquals(apnsTopicFor("com.someone.else", fallback), fallback);
+  // If the secret itself is the SquadPulse bundle, a SquadSync token still gets its own.
+  assertEquals(apnsTopicFor("com.spencereese.squadsync", "com.example.codSquadApp"), "com.spencereese.squadsync");
 });

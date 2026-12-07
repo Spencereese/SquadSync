@@ -116,7 +116,10 @@ async function run(
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 
-function standardRespond(rows: Array<{ token: string; platform: string }>, context: unknown[]) {
+function standardRespond(
+  rows: Array<{ token: string; platform: string; bundle_id?: string | null }>,
+  context: unknown[],
+) {
   return (call: Call): Response => {
     if (call.url.endsWith("/rpc/sq8_message_push_targets")) return json(rows);
     if (call.url.endsWith("/rpc/sq8_thread_push_targets")) return json(rows);
@@ -680,4 +683,48 @@ Deno.test("a new message with deleted_at null still pushes", async () => {
   );
   assertEquals(status, 200);
   assertEquals(result.sent, 1);
+});
+
+Deno.test("each iOS token is sent with the bundle id of the app that registered it", async () => {
+  const { status, result, calls } = await run(
+    {
+      type: "INSERT",
+      table: "sq8_messages",
+      schema: "public",
+      record: { id: "00000000-0000-0000-0000-00000000a001", squad_id: squad, sender_id: sender, body: "gg" },
+    },
+    standardRespond([
+      { token: "pulse-token", platform: "ios", bundle_id: "com.example.codSquadApp" },
+      { token: "sync-token", platform: "ios", bundle_id: "com.spencereese.squadsync" },
+      { token: "old-token", platform: "ios", bundle_id: null },
+      { token: "odd-token", platform: "ios", bundle_id: "com.someone.else" },
+    ], []),
+  );
+  assertEquals(status, 200);
+  assertEquals(result.sent, 4);
+  const topic = (token: string) =>
+    calls.find((call) => call.url.endsWith(`/3/device/${token}`))!.headers["apns-topic"];
+  assertEquals(topic("pulse-token"), "com.example.codSquadApp");
+  assertEquals(topic("sync-token"), "com.spencereese.squadsync");
+  assertEquals(topic("old-token"), "com.spencereese.squadsync");
+  assertEquals(topic("odd-token"), "com.spencereese.squadsync");
+});
+
+Deno.test("a side-thread reply also uses each token's own bundle", async () => {
+  const { status, calls } = await run(
+    {
+      type: "INSERT",
+      table: "sq8_thread_messages",
+      schema: "public",
+      record: { id: reply, thread_id: thread, squad_id: squad, sender_id: sender, body: "on in 5" },
+    },
+    standardRespond(
+      [{ token: "pulse-token", platform: "ios", bundle_id: "com.example.codSquadApp" }],
+      [{ thread_kind: "side_group", thread_title: "Ranked", sender_name: "Riley" }],
+    ),
+  );
+  assertEquals(status, 200);
+  const apns = calls.find((call) => call.url.includes("/3/device/"))!;
+  assertEquals(apns.headers["apns-topic"], "com.example.codSquadApp");
+  assertEquals(apns.headers["apns-collapse-id"], `thread:${thread}`);
 });

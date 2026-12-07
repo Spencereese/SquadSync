@@ -21,7 +21,7 @@
 // its status and reason, and returned in `failures` (failures.ts). Tokens are
 // only ever shown by their last six characters.
 
-import { apnsAuthorization, apnsHost, buildApnsPayload, missingApnsSecrets } from "./apns.ts";
+import { apnsAuthorization, apnsHost, apnsTopicFor, buildApnsPayload, missingApnsSecrets } from "./apns.ts";
 import { unauthorizedResponse, webhookAuthorized } from "./auth.ts";
 import {
   type PushFailure,
@@ -82,6 +82,12 @@ type MessageRecord = {
   squad_id?: string;
   sender_id?: string;
 };
+
+/// One device a notification goes to, from sq8_message_push_targets or
+/// sq8_thread_push_targets. bundle_id (0039) is the app that registered the
+/// token; absent or null on a server without 0039, and then the topic is
+/// APNS_BUNDLE_ID.
+type PushTargetRow = { token: string; platform: string; bundle_id?: string | null };
 
 /// What one notification carries, per platform. The squad path and the thread
 /// path differ only here; the send loop is shared.
@@ -228,7 +234,7 @@ Deno.serve(async (request) => {
   const url = Deno.env.get("SUPABASE_URL")!;
   const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
-  let rows: Array<{ token: string; platform: string }>;
+  let rows: Array<PushTargetRow>;
   let content: Delivery;
   if (isGameOnWebhook(payload)) {
     // A Game on: the group's other members, like a chat message, with its own banner.
@@ -256,7 +262,7 @@ Deno.serve(async (request) => {
         { status: 502, headers: cors },
       );
     }
-    rows = await targets.json() as Array<{ token: string; platform: string }>;
+    rows = await targets.json() as Array<PushTargetRow>;
     let context: GameOnContext | null = null;
     if (rows.length > 0) {
       // The banner still goes out (with plain wording) if this read fails.
@@ -293,7 +299,7 @@ Deno.serve(async (request) => {
         { status: 502, headers: cors },
       );
     }
-    rows = await targets.json() as Array<{ token: string; platform: string }>;
+    rows = await targets.json() as Array<PushTargetRow>;
     let context: ThreadContext | null = null;
     if (rows.length > 0) {
       // The banner still goes out (with plain wording) if this read fails.
@@ -340,7 +346,7 @@ Deno.serve(async (request) => {
         { status: 502, headers: cors },
       );
     }
-    rows = await targets.json() as Array<{ token: string; platform: string }>;
+    rows = await targets.json() as Array<PushTargetRow>;
     const bump = readBumpRecord((payload as { record?: unknown }).record);
     const photo = readPhotoRecord((payload as { record?: unknown }).record);
     if (photo) {
@@ -434,7 +440,7 @@ Deno.serve(async (request) => {
             method: "POST",
             headers: {
               authorization: `bearer ${apnsBearer}`,
-              "apns-topic": apnsEnv.APNS_BUNDLE_ID,
+              "apns-topic": apnsTopicFor(row.bundle_id, apnsEnv.APNS_BUNDLE_ID),
               "apns-push-type": "alert",
               "apns-priority": "10",
               ...content.apnsHeaders,

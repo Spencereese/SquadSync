@@ -118,4 +118,9 @@ psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261129_0037_typing_channel.sql"
 psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261129_0037_typing_channel.sql"
 psql -v ON_ERROR_STOP=1 -f "$root/tests/sq8_typing_channel.sql"
 
+# 0039 (push to more than one app bundle), last, the way it would land on live data.
+psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261207_0039_device_token_bundle.sql"
+psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261207_0039_device_token_bundle.sql"
+psql -v ON_ERROR_STOP=1 -f "$root/tests/sq8_device_token_bundle.sql"
+
 echo "sq8 sql tests passed"

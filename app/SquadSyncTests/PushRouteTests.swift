@@ -465,3 +465,113 @@ final class PushTapRoutingTests: XCTestCase {
         )
     }
 }
+
+/// 0039: the app tells the server which bundle id registered its push token,
+/// and falls back to the old 2-argument call when the server doesn't have it.
+final class PushBundleRegistrationTests: XCTestCase {
+    private let config = BackendConfig(urlText: "https://example.supabase.co", anonKey: "anon-test")
+    private let missingBundleArgument = Data(
+        "{\"code\":\"PGRST202\",\"message\":\"Could not find the function public.sq8_register_device_token(device_bundle_id, device_platform, device_token) in the schema cache\"}".utf8
+    )
+    private let missingFunction = Data(
+        "{\"code\":\"PGRST202\",\"message\":\"Could not find the function public.sq8_register_device_token in the schema cache\"}".utf8
+    )
+
+    private func body(_ request: URLRequest?) throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: request?.httpBody ?? Data()) as? [String: Any])
+    }
+
+    func testRegisterSendsTheAppsBundleId() async throws {
+        let transport = ScriptedTransport(responses: [(204, Data())])
+        let service = SupabaseSquadService(
+            config: config, accessToken: "access", transport: transport,
+            presence: FunctionPresence(), deviceBundleIdentifier: "com.example.codSquadApp"
+        )
+        try await service.registerPushToken("abc")
+        XCTAssertEqual(transport.requests.count, 1)
+        let sent = try body(transport.requests.first)
+        XCTAssertEqual(sent["device_token"] as? String, "abc")
+        XCTAssertEqual(sent["device_platform"] as? String, "ios")
+        XCTAssertEqual(sent["device_bundle_id"] as? String, "com.example.codSquadApp")
+    }
+
+    func testWithoutTheBundleArgumentTheOldCallStillRegistersTheToken() async throws {
+        let presence = FunctionPresence()
+        let transport = ScriptedTransport(responses: [
+            (404, missingBundleArgument),
+            (204, Data()),
+            (204, Data())
+        ])
+        let service = SupabaseSquadService(
+            config: config, accessToken: "access", transport: transport,
+            presence: presence, deviceBundleIdentifier: "com.spencereese.squadsync"
+        )
+        try await service.registerPushToken("abc")
+        XCTAssertEqual(transport.requests.count, 2, "One call with the bundle, then the old call")
+        XCTAssertNotNil(try body(transport.requests[0])["device_bundle_id"])
+        XCTAssertNil(try body(transport.requests[1])["device_bundle_id"], "The fallback is the old 2-argument body")
+        XCTAssertEqual(try body(transport.requests[1])["device_token"] as? String, "abc")
+        let available = await service.pushTokenRPCAvailable()
+        XCTAssertTrue(available, "A refused bundle argument doesn't mean the register function is missing")
+        XCTAssertTrue(presence.isMissing(FunctionPresence.registerDeviceTokenBundle))
+
+        // Next time this session, the bundle argument is skipped.
+        try await service.registerPushToken("def")
+        XCTAssertEqual(transport.requests.count, 3)
+        XCTAssertNil(try body(transport.requests[2])["device_bundle_id"])
+    }
+
+    func testAMissingRegisterFunctionIsStillReportedHonestly() async throws {
+        let presence = FunctionPresence()
+        let transport = ScriptedTransport(responses: [
+            (404, missingFunction),
+            (404, missingFunction)
+        ])
+        let service = SupabaseSquadService(
+            config: config, accessToken: "access", transport: transport,
+            presence: presence, deviceBundleIdentifier: "com.example.codSquadApp"
+        )
+        do {
+            try await service.registerPushToken("abc")
+            XCTFail("A missing function should throw")
+        } catch BackendFailure.notSetUp {
+        }
+        XCTAssertEqual(transport.requests.count, 2)
+        let available = await service.pushTokenRPCAvailable()
+        XCTAssertFalse(available)
+    }
+
+    func testAServerErrorIsNotRetriedWithoutTheBundle() async throws {
+        let transport = ScriptedTransport(responses: [(500, Data("{\"message\":\"not stored\"}".utf8))])
+        let service = SupabaseSquadService(
+            config: config, accessToken: "access", transport: transport,
+            presence: FunctionPresence(), deviceBundleIdentifier: "com.example.codSquadApp"
+        )
+        do {
+            try await service.registerPushToken("abc")
+            XCTFail("A 500 should throw")
+        } catch BackendFailure.rejected {
+        }
+        XCTAssertEqual(transport.requests.count, 1)
+    }
+
+    func testNoBundleIdMeansTheOldBody() async throws {
+        let transport = ScriptedTransport(responses: [(204, Data())])
+        let service = SupabaseSquadService(
+            config: config, accessToken: "access", transport: transport,
+            presence: FunctionPresence(), deviceBundleIdentifier: nil
+        )
+        try await service.registerPushToken("abc")
+        XCTAssertEqual(transport.requests.count, 1)
+        XCTAssertNil(try body(transport.requests.first)["device_bundle_id"])
+    }
+
+    func testBundleNormalization() {
+        XCTAssertEqual(PushBundle.normalized(" com.example.codSquadApp "), "com.example.codSquadApp")
+        XCTAssertNil(PushBundle.normalized(nil))
+        XCTAssertNil(PushBundle.normalized("   "))
+        XCTAssertNil(PushBundle.normalized("bad bundle!"))
+        XCTAssertTrue(PushBundle.known.contains(PushBundle.squadPulse))
+        XCTAssertTrue(PushBundle.known.contains(PushBundle.squadSync))
+    }
+}

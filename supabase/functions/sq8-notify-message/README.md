@@ -122,3 +122,9 @@ A photo is a `sq8_messages` row with `kind = 'photo'` and `attachments` (migrati
 ## Unsend (not deployed)
 
 Unsending (0036's `sq8_unsend_message`) is an UPDATE of the message row, and it never pushes. The `sq8_messages_push` trigger is AFTER INSERT only, so an unsend never reaches this function. As a second line of defence, the squad path also answers `{ ok: true, sent: 0, reason: "not a new message" }` without reading targets or calling APNs/FCM when the body's `type` is anything but `INSERT`, or when the record has a `deleted_at` (`unsend.ts`; tests in `unsend_test.ts` and `handler_test.ts`). A body with no `type` is still treated as an INSERT, as before. This change isn't deployed; the live function is unaffected until a redeploy, and the trigger already keeps unsends quiet.
+
+## More than one app bundle (proposed 0039, not applied, not deployed)
+
+The TestFlight build is SquadPulse, bundle id `com.example.codSquadApp`; the repo's bundle id is `com.spencereese.squadsync`. APNs refuses a push whose `apns-topic` isn't the bundle id of the app that got the device token (`400 DeviceTokenNotForTopic`). This build sends each iOS token with the bundle id that app recorded when it registered the token (`sq8_device_tokens.bundle_id`, returned by the push target lists), when that bundle is one of `com.spencereese.squadsync` or `com.example.codSquadApp`. A token with no recorded bundle, an unknown bundle, or a server without 0039 keeps `APNS_BUNDLE_ID`, as before. No new secret. Both apps must be on the same Apple team as the `.p8` (K4ZTXPQ8J9), and each App ID needs Push Notifications.
+
+Sandbox versus production is still one setting for every token (`APNS_SANDBOX`). A development-signed build gets a sandbox token and a TestFlight build a production token; if both kinds of build are in use at once, one of them is refused with `BadDeviceToken`. That is not changed here.

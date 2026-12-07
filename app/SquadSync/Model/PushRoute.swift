@@ -324,3 +324,24 @@ enum LiveShellCopy {
         }
     }
 }
+
+/// Which app registered a push token (migration 0039, `sq8_device_tokens.bundle_id`).
+/// APNs only delivers when `apns-topic` is the bundle id of the app that got the
+/// token, and the TestFlight build is SquadPulse (`com.example.codSquadApp`)
+/// while the repo's bundle id is `com.spencereese.squadsync`. The app sends its
+/// own bundle id when it registers its token; the sender picks the topic.
+/// Keep `known` in step with `knownApnsBundleIds` in the notify function.
+enum PushBundle {
+    static let squadSync = "com.spencereese.squadsync"
+    static let squadPulse = "com.example.codSquadApp"
+    static let known: Set<String> = [squadSync, squadPulse]
+
+    /// The bundle id to send, or nil when there isn't a usable one.
+    static func normalized(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty, trimmed.count <= 255 else { return nil }
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-")
+        guard trimmed.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
+        return trimmed
+    }
+}

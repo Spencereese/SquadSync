@@ -566,6 +566,92 @@ final class PushBundleRegistrationTests: XCTestCase {
         XCTAssertNil(try body(transport.requests.first)["device_bundle_id"])
     }
 
+    func testRegisterSendsTheAPNsEnvironment() async throws {
+        let transport = ScriptedTransport(responses: [(204, Data())])
+        let service = SupabaseSquadService(
+            config: config, accessToken: "access", transport: transport,
+            presence: FunctionPresence(), deviceBundleIdentifier: "com.example.codSquadApp",
+            deviceAPNsEnvironment: PushAPNsEnvironment.production
+        )
+        try await service.registerPushToken("abc")
+        XCTAssertEqual(transport.requests.count, 1)
+        let sent = try body(transport.requests.first)
+        XCTAssertEqual(sent["device_bundle_id"] as? String, "com.example.codSquadApp")
+        XCTAssertEqual(sent["device_apns_environment"] as? String, "production")
+    }
+
+    func testTheEnvironmentAloneStillUsesTheExtendedCallAndFallsBack() async throws {
+        let presence = FunctionPresence()
+        let transport = ScriptedTransport(responses: [
+            (404, missingBundleArgument),
+            (204, Data())
+        ])
+        let service = SupabaseSquadService(
+            config: config, accessToken: "access", transport: transport,
+            presence: presence, deviceBundleIdentifier: nil,
+            deviceAPNsEnvironment: PushAPNsEnvironment.sandbox
+        )
+        try await service.registerPushToken("abc")
+        XCTAssertEqual(transport.requests.count, 2)
+        XCTAssertEqual(try body(transport.requests[0])["device_apns_environment"] as? String, "sandbox")
+        XCTAssertNil(try body(transport.requests[1])["device_apns_environment"])
+        XCTAssertNil(try body(transport.requests[1])["device_bundle_id"])
+        let available = await service.pushTokenRPCAvailable()
+        XCTAssertTrue(available)
+    }
+
+    func testNoBundleAndNoEnvironmentIsTheOldBody() async throws {
+        let transport = ScriptedTransport(responses: [(204, Data())])
+        let service = SupabaseSquadService(
+            config: config, accessToken: "access", transport: transport,
+            presence: FunctionPresence(), deviceBundleIdentifier: nil, deviceAPNsEnvironment: nil
+        )
+        try await service.registerPushToken("abc")
+        XCTAssertEqual(transport.requests.count, 1)
+        let sent = try body(transport.requests.first)
+        XCTAssertEqual(Set(sent.keys), ["device_token", "device_platform"])
+    }
+
+    private func fakeProfile(aps: String?) -> Data {
+        let entitlements = aps.map { "<key>aps-environment</key><string>\($0)</string>" } ?? ""
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+        <key>Name</key><string>Test profile</string>
+        <key>Entitlements</key><dict>
+        <key>application-identifier</key><string>K4ZTXPQ8J9.com.example.codSquadApp</string>
+        \(entitlements)
+        </dict></dict></plist>
+        """
+        // A CMS blob: binary signature bytes around the XML plist.
+        var data = Data([0x30, 0x82, 0x0a, 0x01, 0x00, 0xff])
+        data.append(Data(xml.utf8))
+        data.append(Data([0x00, 0x31, 0x82]))
+        return data
+    }
+
+    func testEnvironmentComesFromTheProfilesAPSEnvironment() {
+        XCTAssertEqual(
+            PushAPNsEnvironment.resolve(profileData: fakeProfile(aps: "production"), debugBuild: true),
+            "production",
+            "A TestFlight build re-signed for distribution is production even in a DEBUG-flagged binary"
+        )
+        XCTAssertEqual(
+            PushAPNsEnvironment.resolve(profileData: fakeProfile(aps: "development"), debugBuild: false),
+            "sandbox"
+        )
+    }
+
+    func testWithoutAProfileDebugIsSandboxAndReleaseIsProduction() {
+        XCTAssertEqual(PushAPNsEnvironment.resolve(profileData: nil, debugBuild: true), "sandbox")
+        XCTAssertEqual(PushAPNsEnvironment.resolve(profileData: nil, debugBuild: false), "production")
+        // A profile without push, or garbage, falls back the same way.
+        XCTAssertEqual(PushAPNsEnvironment.resolve(profileData: fakeProfile(aps: nil), debugBuild: true), "sandbox")
+        XCTAssertEqual(PushAPNsEnvironment.resolve(profileData: Data([0x00, 0x01]), debugBuild: false), "production")
+        XCTAssertNil(PushAPNsEnvironment.fromAPSEnvironment("staging"))
+    }
+
     func testBundleNormalization() {
         XCTAssertEqual(PushBundle.normalized(" com.example.codSquadApp "), "com.example.codSquadApp")
         XCTAssertNil(PushBundle.normalized(nil))

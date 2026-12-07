@@ -36,6 +36,43 @@ export function apnsTopicFor(
   return knownApnsBundleIds.includes(candidate) ? candidate : fallbackBundleId;
 }
 
+export type ApnsEnvironment = "sandbox" | "production";
+
+/// Which APNs host one device token belongs to. A token recorded as sandbox
+/// or production (0039, sq8_device_tokens.apns_environment) uses that host.
+/// A token with no recorded environment keeps the global APNS_SANDBOX
+/// setting: sandbox unless APNS_SANDBOX is "false".
+export function apnsEnvironmentFor(
+  recorded: string | null | undefined,
+  globalSandbox: boolean,
+): ApnsEnvironment {
+  const value = (recorded ?? "").trim().toLowerCase();
+  if (value === "sandbox" || value === "production") return value;
+  return globalSandbox ? "sandbox" : "production";
+}
+
+export function otherApnsEnvironment(environment: ApnsEnvironment): ApnsEnvironment {
+  return environment === "sandbox" ? "production" : "sandbox";
+}
+
+/// APNs answers 400 {"reason":"BadDeviceToken"} both for a dead token and for
+/// a token sent to the other environment's host. Only that answer earns one
+/// retry on the other host; DeviceTokenNotForTopic (wrong bundle) does not.
+export function isBadDeviceToken(status: number, body: unknown): boolean {
+  if (status !== 400 || !body || typeof body !== "object") return false;
+  return (body as { reason?: unknown }).reason === "BadDeviceToken";
+}
+
+/// One log line for the one retry on the other host. No token, no payload.
+export function apnsRetryLogLine(input: {
+  from: ApnsEnvironment;
+  to: ApnsEnvironment;
+  outcome: "sent" | "refused" | "unreachable";
+  status: number;
+}): string {
+  return `sq8-notify-message apns retry other host from=${input.from} to=${input.to} outcome=${input.outcome} status=${input.status}`;
+}
+
 /// The same fields the iOS app parses from a tap, including a cold launch.
 export function buildApnsPayload(input: {
   squadId: string;

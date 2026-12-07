@@ -1194,7 +1194,11 @@ final class InviteFlowTests: XCTestCase {
         let presence = FunctionPresence()
         let missing = Data("{\"code\":\"PGRST202\",\"message\":\"Could not find the function public.sq8_register_device_token in the schema cache\"}".utf8)
         let transport = ScriptedTransport(responses: [(404, missing)])
-        let service = SupabaseSquadService(config: config, accessToken: "access", transport: transport, presence: presence)
+        // No bundle id and no APNs environment, so the one real POST is the old 2-argument call.
+        let service = SupabaseSquadService(
+            config: config, accessToken: "access", transport: transport, presence: presence,
+            deviceBundleIdentifier: nil, deviceAPNsEnvironment: nil
+        )
         let assumed = await service.pushTokenRPCAvailable()
         XCTAssertTrue(assumed)
         XCTAssertTrue(transport.requests.isEmpty, "No GET device_token=probe (a volatile function answers GET with 405)")

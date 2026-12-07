@@ -266,6 +266,8 @@ final class SupabaseSquadService: SquadService {
     private let presence: FunctionPresence
     /// The running app's bundle id, sent with the push token (0039).
     private let deviceBundleIdentifier: String?
+    /// The APNs environment this build's tokens belong to (0039).
+    private let deviceAPNsEnvironment: String?
 
     init(
         config: BackendConfig,
@@ -273,11 +275,13 @@ final class SupabaseSquadService: SquadService {
         refresher: TokenRefreshing? = nil,
         transport: HTTPTransport = URLSessionTransport.shared,
         presence: FunctionPresence = .shared,
-        deviceBundleIdentifier: String? = Bundle.main.bundleIdentifier
+        deviceBundleIdentifier: String? = Bundle.main.bundleIdentifier,
+        deviceAPNsEnvironment: String? = PushAPNsEnvironment.current()
     ) {
         self.http = SupabaseHTTP(config: config, accessToken: accessToken, transport: transport, refresher: refresher)
         self.presence = presence
         self.deviceBundleIdentifier = deviceBundleIdentifier
+        self.deviceAPNsEnvironment = deviceAPNsEnvironment
     }
 
     /// One real POST to an RPC that may not be migrated yet. 404 / PGRST202
@@ -380,14 +384,22 @@ final class SupabaseSquadService: SquadService {
 
     func registerPushToken(_ token: String) async throws {
         // 0039: also say which app this is, so the sender can use that bundle id
-        // as the APNs topic. A server without 0039 answers the 3-argument call
+        // as the APNs topic. A server without 0039 answers the call with the new arguments
         // with PGRST202 (notSetUp); then the old 2-argument call registers the
         // token as before, and the bundle argument is skipped for the session.
         // Only the old call's answer marks the register function itself missing.
+        // The same 0039 function takes an optional device_apns_environment, so
+        // the sender can pick the sandbox or production APNs host per token.
         let bundle = PushBundle.normalized(deviceBundleIdentifier)
-        if let bundle, !presence.isMissing(FunctionPresence.registerDeviceTokenBundle) {
+        let environment = deviceAPNsEnvironment
+        if bundle != nil || environment != nil, !presence.isMissing(FunctionPresence.registerDeviceTokenBundle) {
             let body = try BackendJSON.encoder.encode(
-                DeviceTokenBody(deviceToken: token, devicePlatform: "ios", deviceBundleId: bundle)
+                DeviceTokenBody(
+                    deviceToken: token,
+                    devicePlatform: "ios",
+                    deviceBundleId: bundle,
+                    deviceAPNsEnvironment: environment
+                )
             )
             do {
                 _ = try await http.send(
@@ -541,10 +553,12 @@ final class SupabaseSquadService: SquadService {
         let devicePlatform: String
         /// Omitted (not null) when nil, so the body is the old 2-argument call.
         var deviceBundleId: String? = nil
+        var deviceAPNsEnvironment: String? = nil
         enum CodingKeys: String, CodingKey {
             case deviceToken = "device_token"
             case devicePlatform = "device_platform"
             case deviceBundleId = "device_bundle_id"
+            case deviceAPNsEnvironment = "device_apns_environment"
         }
 
         func encode(to encoder: Encoder) throws {
@@ -552,6 +566,7 @@ final class SupabaseSquadService: SquadService {
             try container.encode(deviceToken, forKey: .deviceToken)
             try container.encode(devicePlatform, forKey: .devicePlatform)
             try container.encodeIfPresent(deviceBundleId, forKey: .deviceBundleId)
+            try container.encodeIfPresent(deviceAPNsEnvironment, forKey: .deviceAPNsEnvironment)
         }
     }
 

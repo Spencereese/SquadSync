@@ -568,6 +568,17 @@ enum ChatBumpJump {
     static let highlightedValue = "Highlighted"
 }
 
+/// The squad chat's composer. Send is on only when there's something to send,
+/// like Messenger: text that isn't just spaces, or photos (a caption is optional),
+/// and not while picked photos are still being prepared.
+enum ChatComposer {
+    static func canSend(draft: String, photos: Int, preparing: Bool) -> Bool {
+        if preparing { return false }
+        if photos > 0 { return true }
+        return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
 /// Which haptic a chat moment gets. Few, and only where something changed that
 /// you might not be looking at. Send itself taps on the button; a plain message
 /// arriving is silent (that's what the push and the unread pill are for).

@@ -2002,6 +2002,26 @@ final class AccessibilityUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Reply"].exists, "A tap on the quote isn't a long-press")
     }
 
+    /// Send is dimmed until there's something to send, like Messenger, and spaces
+    /// alone don't count. Mock server.
+    func testSendIsOffUntilThereIsSomethingToSend() {
+        let app = launchChat("chatPolish")
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let field = app.textFields["Message"]
+        let send = app.buttons["send-message"]
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        XCTAssertFalse(send.isEnabled, "Send is on with nothing typed")
+        field.tap()
+        field.typeText("   ")
+        XCTAssertFalse(send.isEnabled, "Spaces alone turned Send on")
+        field.typeText("gg")
+        XCTAssertTrue(waitUntil(timeout: 3) { send.isEnabled }, "Send didn't turn on")
+        send.tap()
+        let sent = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "You, gg, "))
+        XCTAssertTrue(sent.firstMatch.waitForExistence(timeout: 5), "The message didn't send")
+        XCTAssertTrue(waitUntil(timeout: 3) { !send.isEnabled }, "Send stayed on after the field cleared")
+    }
+
     func testCancelReplyDropsTheBanner() {
         let app = launchChat("chatPolish")
         XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))

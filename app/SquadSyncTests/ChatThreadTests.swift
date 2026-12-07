@@ -1029,6 +1029,15 @@ final class ChatBumpArrivalTests: XCTestCase {
         XCTAssertEqual(ChatReplyQuote.hint, "Shows the original message")
     }
 
+    func testSendIsOnOnlyWithSomethingToSend() {
+        XCTAssertFalse(ChatComposer.canSend(draft: "", photos: 0, preparing: false))
+        XCTAssertFalse(ChatComposer.canSend(draft: "  \n ", photos: 0, preparing: false), "Spaces aren't a message")
+        XCTAssertTrue(ChatComposer.canSend(draft: "gg", photos: 0, preparing: false))
+        XCTAssertTrue(ChatComposer.canSend(draft: "/spots", photos: 0, preparing: false), "A command still goes")
+        XCTAssertTrue(ChatComposer.canSend(draft: "", photos: 2, preparing: false), "Photos without a caption send")
+        XCTAssertFalse(ChatComposer.canSend(draft: "gg", photos: 1, preparing: true), "Not while photos are still being prepared")
+    }
+
     func testChatHaptics() {
         XCTAssertEqual(ChatFeedback.haptic(for: .bumpArrived), .tap)
         XCTAssertEqual(ChatFeedback.haptic(for: .bumpSent), .success)

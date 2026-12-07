@@ -5033,7 +5033,7 @@ struct LiveSessionView: View {
                         Task { await model.sendPhotos() }
                     }
                 }
-                .disabled(model.photoPreparing)
+                .disabled(!ChatComposer.canSend(draft: model.draft, photos: model.photoDrafts.count, preparing: model.photoPreparing))
                 .accessibilityIdentifier("send-message")
             }
             .frame(maxHeight: composerLine * 3)

@@ -22,6 +22,13 @@ struct ChatReplyQuote: Equatable {
         return "\(sender): \(body)"
     }
 
+    /// Tapping the quote jumps to the original (paging back for it when it isn't
+    /// loaded), like Messenger. Not for an unsent original: there's nothing to see.
+    var opensOriginal: Bool { !unsent }
+
+    /// The quote's VoiceOver hint when it opens the original.
+    static let hint = "Shows the original message"
+
     var spoken: String {
         if unsent { return "Replying to a message that was unsent" }
         guard let body else { return "Replying to a message that isn't loaded" }

@@ -1021,6 +1021,14 @@ final class ChatBumpArrivalTests: XCTestCase {
         XCTAssertLessThanOrEqual(ChatBumpArrival.seconds, 10, "Short enough not to linger")
     }
 
+    func testAReplyQuoteOpensItsOriginalUnlessItWasUnsent() {
+        let id = UUID()
+        XCTAssertTrue(ChatReplyQuote(id: id, sender: "Alex", body: "Who's on tonight?").opensOriginal)
+        XCTAssertTrue(ChatReplyQuote(id: id, sender: nil, body: nil).opensOriginal, "Not loaded yet: the tap pages back for it")
+        XCTAssertFalse(ChatReplyQuote(id: id, sender: "Alex", body: nil, unsent: true).opensOriginal)
+        XCTAssertEqual(ChatReplyQuote.hint, "Shows the original message")
+    }
+
     func testChatHaptics() {
         XCTAssertEqual(ChatFeedback.haptic(for: .bumpArrived), .tap)
         XCTAssertEqual(ChatFeedback.haptic(for: .bumpSent), .success)

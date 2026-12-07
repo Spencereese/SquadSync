@@ -162,7 +162,11 @@ struct ChatGroupHeader: View {
 /// The quoted message over a reply. Its own element so VoiceOver reads it first.
 struct ChatReplyQuoteView: View {
     let quote: ChatReplyQuote
+    /// Jumps to the original. Nil (or an unsent original) leaves the quote inert.
+    var open: (() -> Void)? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var opens: Bool { open != nil && quote.opensOriginal }
 
     var body: some View {
         HStack(alignment: .top, spacing: SQSpace.s) {
@@ -177,8 +181,13 @@ struct ChatReplyQuoteView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .fixedSize(horizontal: false, vertical: true)
+        .contentShape(Rectangle())
+        .onTapGesture { if opens { open?() } }
         .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(opens ? .isButton : [])
         .accessibilityLabel(quote.spoken)
+        .accessibilityHint(opens ? ChatReplyQuote.hint : "")
+        .accessibilityAction { if opens { open?() } }
         .accessibilityIdentifier("reply-quote")
     }
 }

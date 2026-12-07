@@ -1983,6 +1983,25 @@ final class AccessibilityUITests: XCTestCase {
         XCTAssertEqual(quotes.count, 2, "The new reply has no quote")
     }
 
+    /// Like Messenger: tapping the quote over Sam's reply scrolls to Alex's
+    /// original and outlines it for a moment. Mock server.
+    func testTappingAReplyQuoteJumpsToTheOriginal() {
+        let app = launchChat("chatPolish")
+        let row = element(Polish.reply, in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        let quote = row.descendants(matching: .any).matching(identifier: "reply-quote").firstMatch
+        XCTAssertTrue(quote.waitForExistence(timeout: 5), "Sam's reply has no quote")
+        XCTAssertEqual(quote.label, "Replying to Alex: Who's on tonight?")
+        XCTAssertTrue(waitUntil(timeout: 5) { quote.isHittable }, "The quote isn't on screen: \(quote.frame)")
+        let list = app.scrollViews["message-list"]
+        quote.tap()
+        let question = bubble(Polish.question, in: app)
+        XCTAssertTrue(waitUntil(timeout: 10) {
+            question.exists && question.frame.intersects(list.frame) && (question.value as? String) == "Highlighted"
+        }, "The quote didn't jump to and outline the original: \(question.exists ? "\(question.frame) value=\(question.value ?? "nil")" : "not loaded")")
+        XCTAssertFalse(app.buttons["Reply"].exists, "A tap on the quote isn't a long-press")
+    }
+
     func testCancelReplyDropsTheBanner() {
         let app = launchChat("chatPolish")
         XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))

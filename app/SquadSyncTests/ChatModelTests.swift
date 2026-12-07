@@ -317,6 +317,23 @@ final class ChatModelTests: XCTestCase {
         XCTAssertEqual(model.highlightedMessage, ChatPolishSeed.question, "The pushed message is outlined for a moment")
     }
 
+    func testTappingAReplyQuoteJumpsToTheOriginalAndOutlinesIt() async {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        await model.openReplied(ChatPolishSeed.question)
+        XCTAssertEqual(model.followSend, ChatPolishSeed.question)
+        XCTAssertEqual(model.highlightedMessage, ChatPolishSeed.question)
+    }
+
+    func testTappingAReplyQuotePagesBackForAnOldOriginal() async {
+        let model = model(.chatLongHistory)
+        await model.reloadChat()
+        XCTAssertFalse(model.log.entries.contains { $0.id == ChatLongSeed.id(0) })
+        await model.openReplied(ChatLongSeed.id(0))
+        XCTAssertTrue(model.log.entries.contains { $0.id == ChatLongSeed.id(0) })
+        XCTAssertEqual(model.highlightedMessage, ChatLongSeed.id(0))
+    }
+
     // MARK: Photos (0034 bucket, 0035 attachments)
 
     /// Small generated JPEGs straight into the tray, through the real encoder.

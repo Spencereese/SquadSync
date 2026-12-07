@@ -1977,6 +1977,13 @@ final class LiveSessionModel {
         await deliver(message, session: session)
     }
 
+    /// Tap on a reply's quote: jump to the original and outline it, paging back
+    /// for it when it isn't loaded, like a bump card.
+    func openReplied(_ originalId: UUID) async {
+        if log.entries.contains(where: { $0.id == originalId && $0.isUnsent }) { return }
+        await openMessage(originalId, highlight: true)
+    }
+
     /// Tap on a bump card: jump to the original, paging back for it when it's
     /// older than what's loaded (the same path a push uses), and outline it.
     func openBumped(_ originalId: UUID?) async {
@@ -5614,7 +5621,9 @@ struct LiveSessionView: View {
                     ChatGroupHeader(name: bubble.senderName, time: bubble.time, mine: bubble.mine)
                 }
                 if let reply = bubble.reply {
-                    ChatReplyQuoteView(quote: reply)
+                    ChatReplyQuoteView(quote: reply) {
+                        Task { await model.openReplied(reply.id) }
+                    }
                 }
                 // The bubble shape itself is the accessibility element (a button), so
                 // its frame is the bubble, not the full-width row around it. A SwiftUI

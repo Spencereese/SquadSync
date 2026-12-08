@@ -123,4 +123,10 @@ psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261207_0039_device_token_bundle.s
 psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261207_0039_device_token_bundle.sql"
 psql -v ON_ERROR_STOP=1 -f "$root/tests/sq8_device_token_bundle.sql"
 
+# 0040 (bump push context: original sender and unsent flag), proposed. Applied
+# twice, like 0039; the test re-applies it once more.
+psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261207_0040_bump_push_original_sender.sql"
+psql -v ON_ERROR_STOP=1 -f "$root/migrations/20261207_0040_bump_push_original_sender.sql"
+psql -v ON_ERROR_STOP=1 -v root="$root" -f "$root/tests/sq8_bump_push_original_sender.sql"
+
 echo "sq8 sql tests passed"

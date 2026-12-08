@@ -68,6 +68,8 @@ final class LiveSessionModel {
     private(set) var olderRestoreSerial = 0
     /// The message list's scroll view: paging trigger and place-keeping geometry.
     let scrollHold = ChatScrollController()
+    /// Swipe right on a bubble to reply (the recognizer lives on the list's scroll view).
+    let swipeReply = ChatSwipeReplyController()
     /// Bumped when the viewer calls spots, so the list brings the card into view.
     var spotCalledSerial = 0
     /// An older page has been added for the open squad, so a later full reload
@@ -5699,6 +5701,18 @@ struct LiveSessionView: View {
                             Button(action.title) { run(action, on: entry.id) }
                         }
                     }
+                    // Swipe right to reply (ChatSwipeReply), after the accessibility modifiers
+                    // so the bubble's element frame is the bubble alone, not the pull arrow.
+                    // The drag is a UIKit pan on the list's scroll view that fails unless it's
+                    // a clear rightward swipe starting on this bubble, so scrolling is never
+                    // competed with. Same reply state as the long-press Reply.
+                    .modifier(ChatSwipeReplyBubble(
+                        controller: model.swipeReply,
+                        id: entry.id,
+                        enabled: actions.contains(.reply)
+                    ) {
+                        run(.reply, on: entry.id)
+                    })
                 // Each link is its own accessible button with the link trait, because
                 // VoiceOver can't reach links inside the bubble's single element.
                 if !links.isEmpty {
@@ -6423,3 +6437,4 @@ private struct ChatDebugTrigger: View {
     }
 }
 #endif
+

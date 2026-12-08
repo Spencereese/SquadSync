@@ -1100,3 +1100,53 @@ final class ChatUnsentQuoteSpeechTests: XCTestCase {
         XCTAssertEqual(live.spoken, "Replying to Alex: Who's on tonight?")
     }
 }
+
+final class ChatSwipeReplyTests: XCTestCase {
+    func testOnlyAClearRightwardDragBeginsASwipe() {
+        XCTAssertFalse(ChatSwipeReply.beginsSwipe(dx: 6, dy: 2), "too short to judge")
+        XCTAssertTrue(ChatSwipeReply.isUndecided(dx: 6, dy: 2))
+        XCTAssertTrue(ChatSwipeReply.beginsSwipe(dx: 30, dy: 5), "clearly right")
+        XCTAssertTrue(ChatSwipeReply.beginsSwipe(dx: 30, dy: -15), "up to the ratio, either way vertically")
+        XCTAssertFalse(ChatSwipeReply.beginsSwipe(dx: 5, dy: 30), "a scroll")
+        XCTAssertFalse(ChatSwipeReply.beginsSwipe(dx: 5, dy: -30), "a scroll up")
+        XCTAssertFalse(ChatSwipeReply.beginsSwipe(dx: 20, dy: 20), "45° is a scroll")
+        XCTAssertFalse(ChatSwipeReply.beginsSwipe(dx: 20, dy: 14), "just under the ratio")
+        XCTAssertFalse(ChatSwipeReply.beginsSwipe(dx: -40, dy: 2), "leftward never replies")
+        XCTAssertFalse(ChatSwipeReply.isUndecided(dx: 0, dy: 12))
+    }
+
+    func testAScrollThatStartsOnABubbleNeverBegins() {
+        // What a scroll drag looks like as it starts, finger moving mostly up or down
+        // with a little drift to the right. Every one of these must be left to the list.
+        for dy in stride(from: -400, through: 400, by: 20) where dy != 0 {
+            for dx in stride(from: -10, through: 10, by: 2) {
+                XCTAssertFalse(
+                    ChatSwipeReply.beginsSwipe(dx: CGFloat(dx), dy: CGFloat(dy)),
+                    "a vertical scroll (\(dx), \(dy)) began a swipe"
+                )
+            }
+        }
+    }
+
+    func testBubbleFollowsTheFingerThenResists() {
+        XCTAssertEqual(ChatSwipeReply.offset(dx: 30), 30)
+        XCTAssertEqual(ChatSwipeReply.offset(dx: 56), 56)
+        XCTAssertEqual(ChatSwipeReply.offset(dx: 76), 63, accuracy: 0.001)
+        XCTAssertEqual(ChatSwipeReply.offset(dx: 1000), ChatSwipeReply.maxOffset)
+        XCTAssertEqual(ChatSwipeReply.offset(dx: -30), 0)
+    }
+
+    func testReleaseRepliesOnlyPastTheTrigger() {
+        XCTAssertTrue(ChatSwipeReply.replies(dx: 56, canReply: true))
+        XCTAssertFalse(ChatSwipeReply.replies(dx: 55, canReply: true), "short of the trigger")
+        XCTAssertFalse(ChatSwipeReply.replies(dx: 200, canReply: false), "can't reply to it")
+        XCTAssertFalse(ChatSwipeReply.replies(dx: -200, canReply: true))
+    }
+
+    func testArrowProgress() {
+        XCTAssertEqual(ChatSwipeReply.progress(offset: 0), 0)
+        XCTAssertEqual(ChatSwipeReply.progress(offset: 28), 0.5)
+        XCTAssertEqual(ChatSwipeReply.progress(offset: 80), 1)
+        XCTAssertEqual(ChatSwipeReply.progress(offset: -5), 0)
+    }
+}

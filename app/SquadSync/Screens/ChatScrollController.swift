@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 import os
 
 /// The message list's UIScrollView, for what SwiftUI can't do exactly on iOS 17:
@@ -725,3 +726,250 @@ enum MainThreadStallWatch {
     }
 }
 #endif
+
+// MARK: - Swipe right on a bubble to reply
+
+/// What the bubbles draw while a swipe is in flight: which message is being
+/// pulled and how far. Only the pulled bubble reads `offset`, so only it redraws.
+@Observable
+final class ChatSwipeReplyState {
+    private(set) var activeId: UUID?
+    private(set) var offset: CGFloat = 0
+
+    func offset(for id: UUID) -> CGFloat {
+        activeId == id ? offset : 0
+    }
+
+    func pull(_ id: UUID, to offset: CGFloat) {
+        if activeId != id { activeId = id }
+        if self.offset != offset { self.offset = offset }
+    }
+
+    func release() {
+        if offset != 0 { offset = 0 }
+        if activeId != nil { activeId = nil }
+    }
+}
+
+/// A pan recognizer that FAILS, before it begins, on anything but a clear
+/// rightward drag that starts on a replyable bubble.
+///
+/// Why not a SwiftUI DragGesture on each bubble: at large text the bubbles fill the
+/// list, so nearly every scroll drag starts on one, and a drag gesture attached to
+/// scroll content competes with the list's own pan (PR54 0837350: the list stopped
+/// following upward drags that began on a bubble, and testReplyBanner... could not
+/// scroll to an older message). This recognizer decides in `touchesMoved`, once the
+/// finger has moved `ChatSwipeReply.decideAfter`: a vertical, leftward or diagonal
+/// drag sets `.failed` right there, so the scroll view's pan is the only recognizer
+/// that ever sees it. Only a rightward drag reaches the base pan's own logic.
+final class ChatSwipePanRecognizer: UIPanGestureRecognizer {
+    /// The bubble under a point in the scroll view's coordinates, if it can be replied to.
+    var resolve: ((CGPoint) -> ChatSwipeAnchorView?)?
+    /// The bubble this swipe started on, set once the drag is judged a swipe.
+    private(set) weak var bubble: ChatSwipeAnchorView?
+    private var startInView: CGPoint?
+    private var startInWindow: CGPoint?
+    private var judged = false
+
+    override func reset() {
+        super.reset()
+        startInView = nil
+        startInWindow = nil
+        bubble = nil
+        judged = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        if let touch = touches.first, touches.count == 1, numberOfTouches <= 1 {
+            startInView = touch.location(in: view)
+            startInWindow = touch.location(in: nil)
+        }
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        if state == .possible, !judged, let touch = touches.first, let startInWindow, let startInView {
+            let now = touch.location(in: nil)
+            let dx = now.x - startInWindow.x
+            let dy = now.y - startInWindow.y
+            if !ChatSwipeReply.isUndecided(dx: dx, dy: dy) {
+                judged = true
+                guard ChatSwipeReply.beginsSwipe(dx: dx, dy: dy), let found = resolve?(startInView) else {
+                    state = .failed
+                    return
+                }
+                bubble = found
+            } else {
+                // Too short to judge: nothing for the base pan to begin on yet either,
+                // since its own slop is at least as large.
+                return
+            }
+        }
+        super.touchesMoved(touches, with: event)
+    }
+}
+
+/// Sits behind one replyable bubble (not interactive, not accessible) so the
+/// swipe recognizer can tell which message a touch started on, and what Reply does.
+final class ChatSwipeAnchorView: UIView {
+    var messageId: UUID?
+    var onReply: (() -> Void)?
+    weak var controller: ChatSwipeReplyController?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            controller?.unregister(self)
+        } else {
+            attach()
+        }
+    }
+
+    func attach() {
+        var next = superview
+        while let view = next {
+            if let scroll = view as? UIScrollView {
+                controller?.register(self, in: scroll)
+                return
+            }
+            next = view.superview
+        }
+    }
+}
+
+struct ChatSwipeAnchor: UIViewRepresentable {
+    let controller: ChatSwipeReplyController
+    let id: UUID
+    let onReply: () -> Void
+
+    func makeUIView(context: Context) -> ChatSwipeAnchorView {
+        let view = ChatSwipeAnchorView()
+        view.isUserInteractionEnabled = false
+        view.isAccessibilityElement = false
+        view.accessibilityElementsHidden = true
+        view.backgroundColor = .clear
+        view.controller = controller
+        view.messageId = id
+        view.onReply = onReply
+        return view
+    }
+
+    func updateUIView(_ view: ChatSwipeAnchorView, context: Context) {
+        view.messageId = id
+        view.onReply = onReply
+    }
+}
+
+/// Owns the swipe recognizer on the list's scroll view and turns a rightward pan
+/// that started on a bubble into `state` updates and, past the trigger, a Reply.
+@MainActor
+final class ChatSwipeReplyController: NSObject, UIGestureRecognizerDelegate {
+    let state = ChatSwipeReplyState()
+    private weak var scrollView: UIScrollView?
+    private var pan: ChatSwipePanRecognizer?
+    private let anchors = NSHashTable<ChatSwipeAnchorView>.weakObjects()
+    /// One haptic per swipe, when the pull first passes the trigger.
+    private var armed = false
+
+    func register(_ anchor: ChatSwipeAnchorView, in scroll: UIScrollView) {
+        anchors.add(anchor)
+        guard scroll !== scrollView else { return }
+        if let pan, let old = scrollView { old.removeGestureRecognizer(pan) }
+        let pan = ChatSwipePanRecognizer(target: self, action: #selector(handle(_:)))
+        pan.delegate = self
+        pan.maximumNumberOfTouches = 1
+        pan.resolve = { [weak self] point in self?.anchor(at: point) }
+        scroll.addGestureRecognizer(pan)
+        self.pan = pan
+        scrollView = scroll
+    }
+
+    func unregister(_ anchor: ChatSwipeAnchorView) {
+        anchors.remove(anchor)
+    }
+
+    /// The anchor whose bubble contains `point` (the scroll view's coordinates).
+    private func anchor(at point: CGPoint) -> ChatSwipeAnchorView? {
+        guard let scroll = scrollView else { return nil }
+        for anchor in anchors.allObjects where anchor.window != nil && anchor.messageId != nil {
+            if anchor.bounds.contains(anchor.convert(point, from: scroll)) { return anchor }
+        }
+        return nil
+    }
+
+    @objc private func handle(_ pan: ChatSwipePanRecognizer) {
+        let dx = pan.translation(in: nil).x
+        switch pan.state {
+        case .began, .changed:
+            guard let bubble = pan.bubble, let id = bubble.messageId else { return }
+            state.pull(id, to: ChatSwipeReply.offset(dx: dx))
+            let past = ChatSwipeReply.replies(dx: dx, canReply: true)
+            if past, !armed {
+                armed = true
+                SQHaptics.play(.tap)
+            } else if !past {
+                armed = false
+            }
+        case .ended:
+            let reply = pan.bubble.flatMap { bubble in
+                ChatSwipeReply.replies(dx: dx, canReply: bubble.messageId != nil) ? bubble : nil
+            }
+            finish()
+            reply?.onReply?()
+        default:
+            finish()
+        }
+    }
+
+    private func finish() {
+        armed = false
+        withMotion(.current(systemReduceMotion: UIAccessibility.isReduceMotionEnabled), .scroll) {
+            state.release()
+        }
+    }
+
+    /// The scroll view's own pan runs alongside: a swipe that starts on a bubble
+    /// still lets the list settle if the finger drifts.
+    nonisolated func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+    ) -> Bool {
+        true
+    }
+}
+
+/// Wraps one bubble: draws its pull and the reply arrow, and registers it as a
+/// swipe target. Replaces the SwiftUI DragGesture of 0837350; the drag itself is
+/// `ChatSwipePanRecognizer` on the scroll view, so nothing here is a gesture.
+struct ChatSwipeReplyBubble: ViewModifier {
+    let controller: ChatSwipeReplyController
+    let id: UUID
+    let enabled: Bool
+    let onReply: () -> Void
+
+    func body(content: Content) -> some View {
+        let offset = enabled ? controller.state.offset(for: id) : 0
+        content
+            .offset(x: offset)
+            // Only while pulled: an arrow 30 pt left of the bubble, even at opacity 0,
+            // widens the bubble's accessibility frame to the left (PR54 ed4a96d moved
+            // Riley's bubble 25 pt from his reaction chips in testMockInviteCanAdd…).
+            .background(alignment: .leading) {
+                if offset > 0 {
+                    Image(systemName: "arrowshape.turn.up.left.fill")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(SQColor.accent)
+                        .opacity(ChatSwipeReply.progress(offset: offset))
+                        .scaleEffect(0.6 + 0.4 * ChatSwipeReply.progress(offset: offset))
+                        .offset(x: -30)
+                        .accessibilityHidden(true)
+                }
+            }
+            .background {
+                if enabled {
+                    ChatSwipeAnchor(controller: controller, id: id, onReply: onReply)
+                        .accessibilityHidden(true)
+                }
+            }
+    }
+}

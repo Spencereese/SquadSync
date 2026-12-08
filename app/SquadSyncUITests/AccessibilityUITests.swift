@@ -2345,6 +2345,11 @@ final class AccessibilityUITests: XCTestCase {
             .matching(NSPredicate(format: "label == %@", text)).firstMatch
     }
 
+    /// Waits for the long-press menu to finish closing (its Bump item gone).
+    private func dismissContextMenu(in app: XCUIApplication) {
+        _ = waitUntil(timeout: 5) { !app.buttons["Bump"].exists && !app.buttons["Copy"].exists }
+    }
+
     /// Long-press a message's bubble and pick Bump.
     @discardableResult
     private func bumpFromLongPress(_ rowIdentifier: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> Bool {
@@ -2497,6 +2502,14 @@ final class AccessibilityUITests: XCTestCase {
         guard bumpFromLongPress(Polish.question, in: app) else { return }
         XCTAssertTrue(chatToast("That message was bumped in the last 10 minutes.", in: app).waitForExistence(timeout: 5),
                       "The 10-minute limit didn't say why")
+        // Alex's card is the newest row, at the bottom. Long-pressing the question
+        // scrolls up to it, and while the context menu is still closing the rows
+        // behind it can be missing from the tree, so go back down and wait for the
+        // menu to go before counting.
+        dismissContextMenu(in: app)
+        let seededCard = bumpCards(in: app).firstMatch
+        _ = scrollChat(to: seededCard, in: app)
+        XCTAssertTrue(waitUntil(timeout: 5) { bumpCards(in: app).count == 1 }, "Alex's card is missing: \(bumpCards(in: app).count) cards")
         XCTAssertEqual(bumpCards(in: app).count, 1, "Only Alex's card")
     }
 
@@ -2607,9 +2620,22 @@ final class AccessibilityUITests: XCTestCase {
     }
 
     /// Taps the photos in a photo bubble, near the top: below them is the caption,
-    /// whose tap selects the message instead of opening the viewer.
-    private func tapPhoto(_ bubble: XCUIElement) {
-        bubble.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+    /// whose tap selects the message instead of opening the viewer. Only inside
+    /// the part of the bubble the list actually shows. At AX5 a photo bubble can be taller
+    /// than the list and start under the header, so a point 15% down the bubble's
+    /// own frame can land on the header's Members button and open the panel.
+    private func tapPhoto(_ bubble: XCUIElement, in app: XCUIApplication) {
+        let list = app.scrollViews["message-list"]
+        let frame = bubble.frame
+        let visible = list.exists ? frame.intersection(list.frame) : frame
+        guard !visible.isNull, visible.height > 0, frame.height > 0 else {
+            bubble.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+            return
+        }
+        let wanted = frame.minY + frame.height * 0.15
+        let y = min(max(wanted, visible.minY + 8), visible.maxY - 8)
+        let x = visible.midX
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y)).tap()
     }
 
     /// Add photos (the DEBUG stand-in for the picker) and wait for the tray.
@@ -2708,7 +2734,7 @@ final class AccessibilityUITests: XCTestCase {
         guard scrollChat(to: target, in: app) else { return }
         XCTAssertTrue(target.label.contains("Photo, Lobby's up, look at this loadout"), target.label)
         XCTAssertTrue(waitForLabel(target, "value == 'Loaded'", timeout: 10), "The thumbnail didn't load: \(target.value ?? "nil")")
-        tapPhoto(target)
+        tapPhoto(target, in: app)
         let viewer = element("photo-viewer", in: app)
         XCTAssertTrue(viewer.waitForExistence(timeout: 5), "The viewer didn't open")
         let image = element("photo-viewer-image", in: app)
@@ -2737,7 +2763,7 @@ final class AccessibilityUITests: XCTestCase {
         guard scrollChat(to: album, in: app) else { return }
         XCTAssertTrue(album.label.contains("3 photos"), album.label)
         XCTAssertTrue(waitForLabel(album, "value == 'Loaded'", timeout: 10), "The album didn't load: \(album.value ?? "nil")")
-        tapPhoto(album)
+        tapPhoto(album, in: app)
         let position = element("photo-viewer-position", in: app)
         XCTAssertTrue(position.waitForExistence(timeout: 5), "No position in a multi-photo viewer")
         XCTAssertTrue(position.label.hasSuffix("of 3"), position.label)
@@ -2795,7 +2821,7 @@ final class AccessibilityUITests: XCTestCase {
         guard scrollChat(to: target, in: app) else { return }
         XCTAssertGreaterThanOrEqual(target.frame.minX, 0, "The photo is clipped at AX5: \(target.frame)")
         XCTAssertLessThanOrEqual(target.frame.maxX, width + 1, "The photo runs off screen at AX5: \(target.frame)")
-        tapPhoto(target)
+        tapPhoto(target, in: app)
         let close = app.buttons["photo-viewer-close"]
         XCTAssertTrue(close.waitForExistence(timeout: 5), "The viewer didn't open at AX5")
         XCTAssertTrue(close.isHittable, "Close isn't reachable at AX5")
@@ -3330,11 +3356,17 @@ extension AccessibilityUITests {
     }
 
     func testSomeoneElseUnsendingShowsMessageUnsentLiveAndInTheReply() {
-        let app = launchChat("chatPolish", extra: ["-mock-remote-unsend", "4", "-mock-bump-seed"])
+        // Manual: Alex's unsend fires when the test taps debug-remote-unsend, after
+        // it has checked the message is still there. The old 4 s timer could beat
+        // launch and scrolling on a slow simulator.
+        let app = launchChat("chatPolish", extra: ["-mock-remote-unsend", "manual", "-mock-bump-seed"])
         XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
         let question = anyBubble(Polish.question, in: app)
         guard scrollChat(to: question, in: app) else { return }
-        XCTAssertTrue(question.label.contains("Who's on tonight?"))
+        XCTAssertTrue(question.label.contains("Who's on tonight?"), question.label)
+        let unsendNow = app.buttons["debug-remote-unsend"]
+        XCTAssertTrue(unsendNow.waitForExistence(timeout: 5), "No debug-remote-unsend button")
+        unsendNow.tap()
         XCTAssertTrue(waitUntil(timeout: 15) { question.label.contains("Message unsent") }, "Alex's unsend never arrived: \(question.label)")
         XCTAssertFalse(question.label.contains("Who's on tonight?"))
         XCTAssertFalse(question.label.contains("You unsent"), "Someone else's reads Message unsent, not You")

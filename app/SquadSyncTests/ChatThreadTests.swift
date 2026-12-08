@@ -1087,3 +1087,16 @@ final class ChatBumpArrivalTests: XCTestCase {
         XCTAssertNil(chat.remoteBump(of: UUID(), by: alex), "No original, no bump")
     }
 }
+
+/// A reply quote whose original was unsent is read the way it's drawn:
+/// "Replying to Message unsent", never the original text.
+final class ChatUnsentQuoteSpeechTests: XCTestCase {
+    func testAnUnsentOriginalsQuoteIsReadAsMessageUnsent() {
+        let quote = ChatReplyQuote(id: UUID(), sender: "Alex", body: nil, unsent: true)
+        XCTAssertEqual(quote.text, "Message unsent")
+        XCTAssertEqual(quote.spoken, "Replying to Message unsent")
+        XCTAssertFalse(quote.opensOriginal)
+        let live = ChatReplyQuote(id: UUID(), sender: "Alex", body: "Who's on tonight?")
+        XCTAssertEqual(live.spoken, "Replying to Alex: Who's on tonight?")
+    }
+}

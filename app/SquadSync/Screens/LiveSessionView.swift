@@ -2396,9 +2396,25 @@ final class LiveSessionModel {
 
     @ObservationIgnored private var remoteUnsendScheduled = false
 
+    #if DEBUG
+    /// DEBUG `-mock-remote-unsend manual`: Alex's unsend waits for the UI test's
+    /// `debug-remote-unsend` button, so the test can check the message before it
+    /// goes, however long launch and scrolling take (a 4 s timer raced them).
+    var debugRemoteUnsendManual: Bool {
+        mockChatService != nil && LaunchOptions.flag("-mock-remote-unsend", in: ProcessInfo.processInfo.arguments) == "manual"
+    }
+
+    func debugRemoteUnsendNow() async {
+        guard let chat = mockChatService else { return }
+        chat.remoteUnsend(ChatPolishSeed.question)
+        await pollNow()
+    }
+    #endif
+
     /// DEBUG `-mock-remote-unsend <s>`: that many seconds after the chat starts,
     /// Alex unsends "Who's on tonight?" on the mock server, and the chat reads it
-    /// at once, as the realtime UPDATE would bring it live.
+    /// at once, as the realtime UPDATE would bring it live. `manual` waits for
+    /// the test's button instead.
     private func scheduleDebugRemoteUnsend() {
         #if DEBUG
         guard !remoteUnsendScheduled, let chat = mockChatService,
@@ -4400,6 +4416,13 @@ struct LiveSessionView: View {
                         }
                     }
                 }
+                .overlay(alignment: .topLeading) {
+                    if model.debugRemoteUnsendManual {
+                        ChatDebugTrigger(identifier: "debug-remote-unsend", label: "Alex unsends now") {
+                            Task { await model.debugRemoteUnsendNow() }
+                        }
+                    }
+                }
                 #endif
                 composerBar(proxy)
             }
@@ -5028,6 +5051,7 @@ struct LiveSessionView: View {
                     text: Binding(get: { model.draft }, set: { model.draft = $0; model.draftEdited() })
                 )
                     .textFieldStyle(.roundedBorder)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .focused($composerFocused)
                 Button("Send") {
                     SQHaptics.play(.tap)
@@ -5038,6 +5062,11 @@ struct LiveSessionView: View {
                     }
                 }
                 .disabled(!ChatComposer.canSend(draft: model.draft, photos: model.photoDrafts.count, preparing: model.photoPreparing))
+                // The composer is chrome, like the + and photo buttons beside it
+                // (capped at xxxLarge): at AX5 a full-size Send and field made the
+                // composer ~3 lines of huge text and left the chat under 40% of the
+                // screen. VoiceOver still reads "Send" and the field.
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .accessibilityIdentifier("send-message")
             }
             .frame(maxHeight: composerLine * 3)
@@ -6364,6 +6393,27 @@ private struct ChatOlderDebugProbe: View {
             .accessibilityIdentifier("debug-older-release")
             .accessibilityLabel("Release older page")
         }
+    }
+}
+#endif
+
+#if DEBUG
+/// A nearly invisible 44 pt button for UI tests to fire a scripted mock event
+/// (like `debug-older-release`) when they choose, instead of on a timer.
+private struct ChatDebugTrigger: View {
+    let identifier: String
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Rectangle()
+                .fill(Color.white.opacity(0.001))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier(identifier)
+        .accessibilityLabel(label)
     }
 }
 #endif

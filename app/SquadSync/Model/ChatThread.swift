@@ -30,7 +30,9 @@ struct ChatReplyQuote: Equatable {
     static let hint = "Shows the original message"
 
     var spoken: String {
-        if unsent { return "Replying to a message that was unsent" }
+        // Says the same words the quote shows ("Message unsent"), so what
+        // VoiceOver reads and what's drawn agree.
+        if unsent { return "Replying to \(ChatUnsend.quote)" }
         guard let body else { return "Replying to a message that isn't loaded" }
         return "Replying to \(sender ?? "a message"): \(body)"
     }

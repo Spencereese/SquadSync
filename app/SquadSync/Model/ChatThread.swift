@@ -945,3 +945,61 @@ enum ChatListStack {
         !accessibilitySize
     }
 }
+
+// Swipe right on a message bubble to reply to it, like Messenger. The rules
+// here are pure (which way a drag goes, how far the bubble follows, when a
+// release replies), so they're unit tested on Linux; the gesture is
+// ChatSwipeReplyGesture in Screens/LiveSessionView.swift.
+
+enum ChatSwipeReply {
+    /// Which way a drag turned out to go. Decided once, early, and kept for the
+    /// rest of the drag, so a diagonal scroll never turns into a swipe.
+    enum Axis: Equatable {
+        case undecided
+        case horizontal
+        case vertical
+    }
+
+    /// Movement (pt) before the axis is decided.
+    static let decideAfter: CGFloat = 10
+    /// The horizontal part must be at least this many times the vertical part
+    /// for the drag to count as a swipe. A 45° drag is a scroll.
+    static let horizontalRatio: CGFloat = 1.5
+    /// How far right (pt) the bubble must be pulled for a release to reply.
+    static let trigger: CGFloat = 56
+    /// The bubble stops following past this (pt), with resistance before it.
+    static let maxOffset: CGFloat = 80
+
+    /// Decide the axis from the drag's translation so far. Only a rightward drag
+    /// can be a swipe-to-reply; leftward and mostly vertical drags are left to
+    /// the scroll view.
+    static func axis(dx: CGFloat, dy: CGFloat, current: Axis = .undecided) -> Axis {
+        guard current == .undecided else { return current }
+        let ax = abs(dx)
+        let ay = abs(dy)
+        guard max(ax, ay) >= decideAfter else { return .undecided }
+        if dx > 0, ax >= ay * horizontalRatio { return .horizontal }
+        return .vertical
+    }
+
+    /// How far the bubble moves right for a horizontal drag. Follows the finger
+    /// up to the trigger, then resists, never past `maxOffset`. Leftward is 0.
+    static func offset(dx: CGFloat, axis: Axis) -> CGFloat {
+        guard axis == .horizontal, dx > 0 else { return 0 }
+        if dx <= trigger { return dx }
+        return min(trigger + (dx - trigger) * 0.35, maxOffset)
+    }
+
+    /// A release replies only after a horizontal swipe pulled past the trigger,
+    /// and only when the message can be replied to (the same check as the
+    /// long-press Reply).
+    static func replies(dx: CGFloat, axis: Axis, canReply: Bool) -> Bool {
+        canReply && axis == .horizontal && dx >= trigger
+    }
+
+    /// 0…1: how far the reply arrow has come in (full at the trigger).
+    static func progress(offset: CGFloat) -> CGFloat {
+        guard offset > 0 else { return 0 }
+        return min(offset / trigger, 1)
+    }
+}

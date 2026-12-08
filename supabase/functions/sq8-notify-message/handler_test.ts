@@ -487,7 +487,7 @@ Deno.test("a bump asks the squad's targets, then the bump context, and says who 
   const apns = calls.find((call) => call.url.includes("/3/device/"))!;
   assertEquals(apns.body, {
     aps: {
-      alert: { title: "SquadSync", body: "Alex bumped a message: Who's on tonight?" },
+      alert: { title: "Alex bumped a message", body: "Who's on tonight?" },
       "thread-id": `squad:${squad}`,
       sound: "default",
     },
@@ -497,7 +497,7 @@ Deno.test("a bump asks the squad's targets, then the bump context, and says who 
   });
   const fcm = calls.find((call) => call.url.includes("fcm.googleapis.com"))!;
   const message = (fcm.body as { message: Record<string, unknown> }).message;
-  assertEquals(message.notification, { title: "SquadSync", body: "Alex bumped a message: Who's on tonight?" });
+  assertEquals(message.notification, { title: "Alex bumped a message", body: "Who's on tonight?" });
   assertEquals(message.data, { type: "squad_message", squad_id: squad, message_id: bumpId });
 });
 
@@ -510,8 +510,8 @@ Deno.test("a bump still pushes, plainly, when the context read fails", async () 
   assertEquals(result.sent, 2);
   const apns = calls.find((call) => call.url.includes("/3/device/"))!;
   assertEquals(
-    ((apns.body as { aps: { alert: { body: string } } }).aps.alert.body),
-    "Someone bumped a message",
+    (apns.body as { aps: { alert: unknown } }).aps.alert,
+    { title: "Someone bumped a message", body: "Open the chat to see it" },
   );
 });
 

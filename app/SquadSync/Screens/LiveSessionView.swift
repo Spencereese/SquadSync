@@ -5676,6 +5676,12 @@ struct LiveSessionView: View {
                     // An unsent placeholder has no menu at all.
                     .contextMenu { if !entry.isUnsent { messageMenu(entry.id, actions: actions) } }
                     .onTapGesture { if !entry.isUnsent { model.selectedMessage = entry.id } }
+                    // Swipe right to reply (ChatSwipeReply). Simultaneous, so a vertical
+                    // drag still scrolls the list; the axis is locked early, so a scroll
+                    // never moves the bubble. Same reply state as the long-press Reply.
+                    .modifier(ChatSwipeReplyGesture(enabled: actions.contains(.reply)) {
+                        run(.reply, on: entry.id)
+                    })
                     .accessibilityElement(children: .ignore)
                     .accessibilityAddTraits(entry.isUnsent ? [] : .isButton)
                     .accessibilityLabel(ChatSpeech.bubble(bubble))
@@ -6417,3 +6423,65 @@ private struct ChatDebugTrigger: View {
     }
 }
 #endif
+
+
+/// Swipe right on a bubble to reply (like Messenger). The bubble follows the
+/// finger and a reply arrow fades in on its leading side; letting go past
+/// `ChatSwipeReply.trigger` starts the reply with a light haptic, and the bubble
+/// springs back either way. A vertical drag is left to the scroll view: the
+/// gesture is simultaneous, and once the axis is decided as vertical the bubble
+/// doesn't move. The long-press menu needs a still finger, so a swipe never
+/// opens it, and a tap (photo viewer, select) doesn't move far enough to count.
+private struct ChatSwipeReplyGesture: ViewModifier {
+    let enabled: Bool
+    let onReply: () -> Void
+
+    @State private var axis: ChatSwipeReply.Axis = .undecided
+    @State private var offset: CGFloat = 0
+    /// One haptic per swipe, when the pull first passes the trigger.
+    @State private var armed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: offset)
+            .background(alignment: .leading) {
+                Image(systemName: "arrowshape.turn.up.left.fill")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(SQColor.accent)
+                    .opacity(ChatSwipeReply.progress(offset: offset))
+                    .scaleEffect(0.6 + 0.4 * ChatSwipeReply.progress(offset: offset))
+                    .offset(x: -30)
+                    .accessibilityHidden(true)
+            }
+            .simultaneousGesture(drag, including: enabled ? .all : .none)
+    }
+
+    private var drag: some Gesture {
+        DragGesture(minimumDistance: ChatSwipeReply.decideAfter, coordinateSpace: .global)
+            .onChanged { value in
+                axis = ChatSwipeReply.axis(
+                    dx: value.translation.width,
+                    dy: value.translation.height,
+                    current: axis
+                )
+                offset = ChatSwipeReply.offset(dx: value.translation.width, axis: axis)
+                let past = axis == .horizontal && value.translation.width >= ChatSwipeReply.trigger
+                if past, !armed {
+                    armed = true
+                    SQHaptics.play(.tap)
+                } else if !past {
+                    armed = false
+                }
+            }
+            .onEnded { value in
+                let reply = ChatSwipeReply.replies(dx: value.translation.width, axis: axis, canReply: enabled)
+                withMotion(.current(systemReduceMotion: reduceMotion), .scroll) {
+                    offset = 0
+                }
+                axis = .undecided
+                armed = false
+                if reply { onReply() }
+            }
+    }
+}

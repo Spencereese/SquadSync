@@ -34,18 +34,28 @@ Deno.test("only a record with kind bump is a bump", () => {
   assertEquals(readBumpRecord({ ...record, bump_of_id: null })?.bump_of_id, null, "an original deleted later");
 });
 
-Deno.test("the banner names who bumped and quotes the original", () => {
-  assertEquals(bumpBanner({ kind: "bump", bumper_name: "Alex", original_body: "Who's on tonight?" }), {
-    title: "SquadSync",
-    body: "Alex bumped a message: Who's on tonight?",
+Deno.test("the banner names who bumped in the title and previews the original in the body", () => {
+  assertEquals(bumpBanner({ kind: "bump", bumper_name: "Jordan", original_sender_name: "Alex", original_body: "Who's on tonight?" }), {
+    title: "Jordan bumped a message",
+    body: "Alex: Who's on tonight?",
   });
-  assertEquals(bumpBanner({ bumper_name: "  Alex  ", original_body: "  line one\n\nline two " }).body,
-    "Alex bumped a message: line one line two");
-  assertEquals(bumpBanner({ bumper_name: "Alex", original_body: null }).body, "Alex bumped a message");
-  assertEquals(bumpBanner(null).body, "Someone bumped a message", "nothing invented when the read failed");
+  assertEquals(bumpBanner({ bumper_name: "  Jordan  ", original_sender_name: " Alex ", original_body: "  line one\n\nline two " }), {
+    title: "Jordan bumped a message",
+    body: "Alex: line one line two",
+  });
+  assertEquals(bumpBanner({ bumper_name: "Jordan", original_body: "Who's on tonight?" }), {
+    title: "Jordan bumped a message",
+    body: "Who's on tonight?",
+  }, "before 0040 there's no original sender name: the preview alone");
+  assertEquals(bumpBanner({ bumper_name: "Jordan", original_body: null }), {
+    title: "Jordan bumped a message",
+    body: "Open the chat to see it",
+  }, "the original is gone");
+  assertEquals(bumpBanner(null), { title: "Someone bumped a message", body: "Open the chat to see it" },
+    "nothing invented when the read failed");
   const long = "x".repeat(300);
-  const body = bumpBanner({ bumper_name: "Alex", original_body: long }).body;
-  assertEquals(Array.from(body.replace("Alex bumped a message: ", "")).length, 100);
+  const body = bumpBanner({ bumper_name: "Jordan", original_body: long }).body;
+  assertEquals(Array.from(body).length, 100);
   assertEquals(body.endsWith("…"), true);
   const emoji = "🎮".repeat(150);
   const cut = bumpBanner({ bumper_name: "Alex", original_body: emoji }).body;
@@ -57,7 +67,7 @@ Deno.test("a bump's tap opens the chat at the bump card", () => {
   const banner = bumpBanner({ bumper_name: "Alex", original_body: "gg" });
   assertEquals(buildBumpApnsPayload(bump, banner), {
     aps: {
-      alert: { title: "SquadSync", body: "Alex bumped a message: gg" },
+      alert: { title: "Alex bumped a message", body: "gg" },
       "thread-id": `squad:${record.squad_id}`,
       sound: "default",
     },
@@ -67,6 +77,29 @@ Deno.test("a bump's tap opens the chat at the bump card", () => {
   });
   const fcm = buildBumpFcmMessage({ token: "t", record: bump, banner }).message;
   assertEquals(fcm.data, { type: "squad_message", squad_id: record.squad_id, message_id: record.id });
-  assertEquals(fcm.notification, { title: "SquadSync", body: "Alex bumped a message: gg" });
+  assertEquals(fcm.notification, { title: "Alex bumped a message", body: "gg" });
   assertEquals((fcm.android as Record<string, unknown>).collapse_key, `squad:${record.squad_id}`);
+});
+
+Deno.test("an unsent original is never quoted, and never prefixed with its sender", () => {
+  const title = "Jordan bumped a message";
+  assertEquals(bumpBanner({ bumper_name: "Jordan", original_sender_name: "Alex", original_body: "Message unsent" }), {
+    title,
+    body: "Message unsent",
+  });
+  assertEquals(bumpBanner({ bumper_name: "Jordan", original_sender_name: "Alex", original_body: "Bumped: Message unsent" }).body,
+    "Message unsent");
+  assertEquals(bumpBanner({
+    bumper_name: "Jordan",
+    original_sender_name: "Alex",
+    original_body: "the old text",
+    original_unsent: true,
+  }).body, "Message unsent", "0040's flag wins even if a body slipped through");
+});
+
+Deno.test("a photo original is quoted as Photo, with its sender when known", () => {
+  assertEquals(bumpBanner({ bumper_name: "Jordan", original_sender_name: "Alex", original_body: "Photo" }).body, "Alex: Photo");
+  assertEquals(bumpBanner({ bumper_name: "Jordan", original_sender_name: "Alex", original_body: "3 photos: Lobby's up" }).body,
+    "Alex: 3 photos: Lobby's up");
+  assertEquals(bumpBanner({ bumper_name: "Jordan", original_body: "Photo: nice" }).body, "Photo: nice");
 });

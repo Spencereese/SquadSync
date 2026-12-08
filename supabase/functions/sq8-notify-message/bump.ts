@@ -22,6 +22,11 @@ export type BumpContext = {
   kind?: string | null;
   bumper_name?: string | null;
   original_body?: string | null;
+  /// Added by proposed 0040. Absent (undefined) until it's applied; the body
+  /// then quotes the original without its sender, as the app's card does.
+  original_sender_name?: string | null;
+  /// Added by proposed 0040: the original was unsent (0036).
+  original_unsent?: boolean | null;
 };
 
 export type BumpBanner = {
@@ -30,7 +35,7 @@ export type BumpBanner = {
 };
 
 /// The banner's snippet of the original is shorter than a side-thread preview,
-/// so "Name bumped a message: …" still fits a lock-screen line or two.
+/// so "<sender>: <snippet>" still fits a lock-screen line or two.
 export const bumpPreviewLimit = 100;
 
 /// A sq8_messages record that says it's a bump. Anything else (no kind, 'text',
@@ -50,16 +55,36 @@ export function readBumpRecord(record: unknown): BumpRecord | null {
   };
 }
 
-/// "Alex bumped a message: Who's on tonight?". The context (read with the
-/// service role) supplies the name and the original's text; nothing is
-/// invented when either is missing.
+/// Title "Alex bumped a message", body a short preview of the bumped message
+/// with its sender, "Sam: Who's on tonight?", like the app's bump card. The
+/// context (read with the service role) supplies the names and the original's
+/// text. Nothing is invented when a field is missing:
+/// - no bumper name (the read failed): title "Someone bumped a message";
+/// - no original sender name (0040 not applied, or the original is gone):
+///   the body is just the preview;
+/// - no preview at all: body "Open the chat to see it".
+/// Unsend (0036): an unsent original's body is already "Message unsent" on the
+/// server, and 0040 also reports `original_unsent`; either way the body is
+/// "Message unsent", never the old text and never prefixed with a name. Photos
+/// are quoted by the context as "Photo" (0035).
 export function bumpBanner(context: BumpContext | null): BumpBanner {
-  const name = context?.bumper_name?.trim() || "Someone";
-  const snippet = previewText(context?.original_body ?? "", bumpPreviewLimit);
-  return {
-    title: "SquadSync",
-    body: snippet ? `${name} bumped a message: ${snippet}` : `${name} bumped a message`,
-  };
+  const bumper = context?.bumper_name?.trim() || "Someone";
+  const title = `${bumper} bumped a message`;
+  const raw = context?.original_body ?? "";
+  const unsent = context?.original_unsent === true || isUnsentText(raw);
+  if (unsent) return { title, body: unsentQuote };
+  const snippet = previewText(raw, bumpPreviewLimit);
+  if (!snippet) return { title, body: "Open the chat to see it" };
+  const sender = context?.original_sender_name?.trim();
+  return { title, body: sender ? `${sender}: ${snippet}` : snippet };
+}
+
+/// The placeholders 0036 writes when a message is unsent.
+export const unsentQuote = "Message unsent";
+
+function isUnsentText(text: string): boolean {
+  const folded = text.replace(/\s+/g, " ").trim();
+  return folded === "Message unsent" || folded === "Bumped: Message unsent";
 }
 
 function tapData(record: BumpRecord): Record<string, string> {

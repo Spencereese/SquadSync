@@ -1100,3 +1100,40 @@ final class ChatUnsentQuoteSpeechTests: XCTestCase {
         XCTAssertEqual(live.spoken, "Replying to Alex: Who's on tonight?")
     }
 }
+
+final class ChatSwipeReplyTests: XCTestCase {
+    func testAxisIsDecidedOnceAndEarly() {
+        XCTAssertEqual(ChatSwipeReply.axis(dx: 6, dy: 2), .undecided, "too small to tell yet")
+        XCTAssertEqual(ChatSwipeReply.axis(dx: 30, dy: 5), .horizontal, "clearly right")
+        XCTAssertEqual(ChatSwipeReply.axis(dx: 5, dy: 30), .vertical, "a scroll")
+        XCTAssertEqual(ChatSwipeReply.axis(dx: 20, dy: 20), .vertical, "45° is a scroll")
+        XCTAssertEqual(ChatSwipeReply.axis(dx: -40, dy: 2), .vertical, "leftward never replies")
+        XCTAssertEqual(ChatSwipeReply.axis(dx: 2, dy: 40, current: .horizontal), .horizontal, "kept for the rest of the drag")
+        XCTAssertEqual(ChatSwipeReply.axis(dx: 60, dy: 0, current: .vertical), .vertical, "a scroll that drifts right stays a scroll")
+    }
+
+    func testBubbleFollowsTheFingerThenResists() {
+        XCTAssertEqual(ChatSwipeReply.offset(dx: 30, axis: .horizontal), 30)
+        XCTAssertEqual(ChatSwipeReply.offset(dx: 56, axis: .horizontal), 56)
+        XCTAssertEqual(ChatSwipeReply.offset(dx: 76, axis: .horizontal), 63, accuracy: 0.001)
+        XCTAssertEqual(ChatSwipeReply.offset(dx: 1000, axis: .horizontal), ChatSwipeReply.maxOffset)
+        XCTAssertEqual(ChatSwipeReply.offset(dx: -30, axis: .horizontal), 0)
+        XCTAssertEqual(ChatSwipeReply.offset(dx: 30, axis: .vertical), 0)
+        XCTAssertEqual(ChatSwipeReply.offset(dx: 30, axis: .undecided), 0)
+    }
+
+    func testReleaseRepliesOnlyPastTheTriggerOnAHorizontalSwipe() {
+        XCTAssertTrue(ChatSwipeReply.replies(dx: 56, axis: .horizontal, canReply: true))
+        XCTAssertFalse(ChatSwipeReply.replies(dx: 55, axis: .horizontal, canReply: true), "short of the trigger")
+        XCTAssertFalse(ChatSwipeReply.replies(dx: 200, axis: .vertical, canReply: true))
+        XCTAssertFalse(ChatSwipeReply.replies(dx: 200, axis: .undecided, canReply: true))
+        XCTAssertFalse(ChatSwipeReply.replies(dx: 200, axis: .horizontal, canReply: false), "can't reply to it")
+    }
+
+    func testArrowProgress() {
+        XCTAssertEqual(ChatSwipeReply.progress(offset: 0), 0)
+        XCTAssertEqual(ChatSwipeReply.progress(offset: 28), 0.5)
+        XCTAssertEqual(ChatSwipeReply.progress(offset: 80), 1)
+        XCTAssertEqual(ChatSwipeReply.progress(offset: -5), 0)
+    }
+}

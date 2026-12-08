@@ -2037,6 +2037,65 @@ final class AccessibilityUITests: XCTestCase {
         XCTAssertTrue(element("reply-banner", in: app).waitForNonExistence(timeout: 5))
     }
 
+    /// Swipe a bubble right, starting on it and ending `distance` pt to the right.
+    private func swipeBubbleRight(_ bubble: XCUIElement, distance: CGFloat = 110) {
+        let start = bubble.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+        let end = start.withOffset(CGVector(dx: distance, dy: 0))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+    }
+
+    func testSwipeRightOnSomeoneElsesBubbleStartsAReply() {
+        let app = launchChat("chatPolish")
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let target = bubble(Polish.question, in: app)
+        guard scrollChat(to: target, in: app) else { return }
+        swipeBubbleRight(target)
+        let banner = element("reply-banner", in: app)
+        XCTAssertTrue(banner.waitForExistence(timeout: 5), "Swiping Alex's bubble right didn't start a reply")
+        XCTAssertEqual(banner.label, "Replying to Alex: Who's on tonight?")
+        XCTAssertFalse(app.buttons["Reply"].exists, "The swipe opened the long-press menu")
+    }
+
+    func testSwipeRightOnYourOwnBubbleStartsAReply() {
+        let app = launchChat("chatPolish")
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let mine = bubble(Polish.mineFirst, in: app)
+        guard scrollChat(to: mine, in: app) else { return }
+        let spoken = mine.label
+        swipeBubbleRight(mine)
+        let banner = element("reply-banner", in: app)
+        XCTAssertTrue(banner.waitForExistence(timeout: 5), "Swiping your own bubble right didn't start a reply")
+        XCTAssertTrue(banner.label.hasPrefix("Replying to You: "), "Banner \(banner.label) for bubble \(spoken)")
+    }
+
+    func testShortSwipeRightDoesNotReply() {
+        let app = launchChat("chatPolish")
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let target = bubble(Polish.question, in: app)
+        guard scrollChat(to: target, in: app) else { return }
+        swipeBubbleRight(target, distance: 30)
+        XCTAssertFalse(element("reply-banner", in: app).waitForExistence(timeout: 2), "A short swipe started a reply")
+    }
+
+    func testVerticalScrollStartingOnABubbleDoesNotReply() {
+        let app = launchChat("chatPolish")
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let target = bubble(Polish.question, in: app)
+        guard scrollChat(to: target, in: app) else { return }
+        let start = target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 20, dy: -160)), withVelocity: .slow, thenHoldForDuration: 0.1)
+        XCTAssertFalse(element("reply-banner", in: app).waitForExistence(timeout: 2), "A scroll that began on a bubble started a reply")
+    }
+
+    func testWithoutTheReplyColumnSwipeRightDoesNotReply() {
+        let app = launchChat("chatNoReplies")
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
+        let target = bubble(Polish.question, in: app)
+        guard scrollChat(to: target, in: app) else { return }
+        swipeBubbleRight(target)
+        XCTAssertFalse(element("reply-banner", in: app).waitForExistence(timeout: 2), "Swipe replied on a server without reply_to_id")
+    }
+
     func testWithoutTheReplyColumnLongPressHasNoReply() {
         let app = launchChat("chatNoReplies")
         XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))

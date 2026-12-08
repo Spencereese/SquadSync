@@ -167,45 +167,6 @@ final class PushRouteTests: XCTestCase {
         coordinator.resetForTests()
     }
 
-    func testRegisterAndUnregisterUseTheDeviceTokenRPC() async throws {
-        let config = BackendConfig(urlText: "https://example.supabase.co", anonKey: "anon-test")
-        let missing = Data("{\"code\":\"PGRST202\",\"message\":\"Could not find the function public.sq8_register_device_token in the schema cache\"}".utf8)
-        let hidden = ScriptedTransport(responses: [(404, missing)])
-        let absent = SupabaseSquadService(config: config, accessToken: "access", transport: hidden, presence: FunctionPresence())
-        let assumed = await absent.pushTokenRPCAvailable()
-        XCTAssertTrue(assumed, "Available until a real call says otherwise")
-        XCTAssertTrue(hidden.requests.isEmpty, "The availability check sends nothing (it used to GET device_token=probe)")
-        do {
-            try await absent.registerPushToken("abc")
-            XCTFail("A missing function should throw")
-        } catch BackendFailure.notSetUp {
-        }
-        let available = await absent.pushTokenRPCAvailable()
-        XCTAssertFalse(available, "A 404 / PGRST202 on the real POST is remembered")
-        XCTAssertEqual(hidden.requests.count, 1)
-        XCTAssertEqual(hidden.requests.first?.httpMethod, "POST")
-
-        let present = ScriptedTransport(responses: [
-            (204, Data()),
-            (204, Data())
-        ])
-        let service = SupabaseSquadService(config: config, accessToken: "access", transport: present, presence: FunctionPresence())
-        let ready = await service.pushTokenRPCAvailable()
-        XCTAssertTrue(ready)
-        try await service.registerPushToken("abc")
-        try await service.unregisterPushToken("abc")
-        XCTAssertFalse(present.requests.contains { $0.httpMethod == "GET" }, "No GET probe")
-        let posts = present.requests.filter { $0.httpMethod == "POST" }
-        XCTAssertEqual(posts.count, 2)
-        let registered = try JSONSerialization.jsonObject(with: posts[0].httpBody ?? Data()) as? [String: Any]
-        XCTAssertEqual(registered?["device_token"] as? String, "abc")
-        XCTAssertEqual(registered?["device_platform"] as? String, "ios")
-        let removed = try JSONSerialization.jsonObject(with: posts[1].httpBody ?? Data()) as? [String: Any]
-        XCTAssertEqual(removed?["device_token"] as? String, "abc")
-        XCTAssertTrue(posts[0].url?.path.hasSuffix("sq8_register_device_token") == true)
-        XCTAssertTrue(posts[1].url?.path.hasSuffix("sq8_unregister_device_token") == true)
-    }
-
     func testToastSitsOnScreenAndThenDismisses() {
         XCTAssertEqual(
             PushToast.text(notice: PushNotice.notAMember, openedChat: false, openedSquad: false),
@@ -273,17 +234,30 @@ final class PushRouteTests: XCTestCase {
 
         let config = BackendConfig(urlText: "https://example.supabase.co", anonKey: "anon-test")
         let missingBody = Data("{\"code\":\"PGRST202\",\"message\":\"Could not find the function public.sq8_register_device_token in the schema cache\"}".utf8)
-        let missing = ScriptedTransport(responses: [(404, missingBody)])
+        // 0039: the first POST carries the bundle id and APNs environment; a
+        // server without 0039 answers 404 PGRST202 and the app falls back to the
+        // old 2-argument POST. With the function missing altogether, both are
+        // 404, so both are scripted missing.
+        let missing = ScriptedTransport(responses: [(404, missingBody), (404, missingBody)])
         let absentPresence = FunctionPresence()
-        let absent = SupabaseSquadService(config: config, accessToken: "access", transport: missing, presence: absentPresence)
+        let absent = SupabaseSquadService(
+            config: config, accessToken: "access", transport: missing, presence: absentPresence,
+            deviceBundleIdentifier: "com.example.codSquadApp",
+            deviceAPNsEnvironment: PushAPNsEnvironment.production
+        )
         let injected = try XCTUnwrap(coordinator.seenToken)
         await PushTokenSync.apply(token: injected, service: absent, coordinator: coordinator)
         XCTAssertEqual(coordinator.storeFailure, PushStoreFailure.missingRPC)
         XCTAssertNil(coordinator.storedToken)
         XCTAssertEqual(coordinator.seenToken, "aabbcc")
-        XCTAssertEqual(missing.requests.map(\.httpMethod), ["POST"], "One real POST is the check; no GET probe")
+        XCTAssertEqual(missing.requests.map(\.httpMethod), ["POST", "POST"], "The 0039 call, then the old 2-argument call; no GET probe")
+        let extended = try XCTUnwrap(JSONSerialization.jsonObject(with: missing.requests[0].httpBody ?? Data()) as? [String: Any])
+        XCTAssertEqual(extended["device_bundle_id"] as? String, "com.example.codSquadApp")
+        XCTAssertEqual(extended["device_apns_environment"] as? String, "production")
+        let fallback = try XCTUnwrap(JSONSerialization.jsonObject(with: missing.requests[1].httpBody ?? Data()) as? [String: Any])
+        XCTAssertEqual(Set(fallback.keys), ["device_token", "device_platform"], "The fallback is the old 2-argument body")
         await PushTokenSync.apply(token: injected, service: absent, coordinator: coordinator)
-        XCTAssertEqual(missing.requests.count, 1, "Missing is remembered for the session")
+        XCTAssertEqual(missing.requests.count, 2, "Missing is remembered for the session: no third POST")
         XCTAssertEqual(coordinator.storeFailure, PushStoreFailure.missingRPC)
 
         let failedStore = ScriptedTransport(responses: [
@@ -650,6 +624,72 @@ final class PushBundleRegistrationTests: XCTestCase {
         XCTAssertEqual(PushAPNsEnvironment.resolve(profileData: fakeProfile(aps: nil), debugBuild: true), "sandbox")
         XCTAssertEqual(PushAPNsEnvironment.resolve(profileData: Data([0x00, 0x01]), debugBuild: false), "production")
         XCTAssertNil(PushAPNsEnvironment.fromAPSEnvironment("staging"))
+    }
+
+    // Moved here from PushRouteTests so the Linux harness runs it too (that class
+    // is dropped there because other tests in it use coordinator types the Linux build lacks).
+    func testRegisterAndUnregisterUseTheDeviceTokenRPC() async throws {
+        let config = BackendConfig(urlText: "https://example.supabase.co", anonKey: "anon-test")
+        let missing = Data("{\"code\":\"PGRST202\",\"message\":\"Could not find the function public.sq8_register_device_token in the schema cache\"}".utf8)
+        // 0039: the app first calls with its bundle id and APNs environment. A
+        // server without 0039 answers 404 PGRST202, and the app falls back to
+        // the old 2-argument call. When the function is missing altogether, that
+        // old call is also 404, so both calls are scripted missing here.
+        let hidden = ScriptedTransport(responses: [(404, missing), (404, missing)])
+        let absent = SupabaseSquadService(
+            config: config, accessToken: "access", transport: hidden, presence: FunctionPresence(),
+            deviceBundleIdentifier: "com.example.codSquadApp",
+            deviceAPNsEnvironment: PushAPNsEnvironment.production
+        )
+        let assumed = await absent.pushTokenRPCAvailable()
+        XCTAssertTrue(assumed, "Available until a real call says otherwise")
+        XCTAssertTrue(hidden.requests.isEmpty, "The availability check sends nothing (it used to GET device_token=probe)")
+        var thrown: Error?
+        do {
+            try await absent.registerPushToken("abc")
+            XCTFail("A missing function should throw")
+        } catch {
+            thrown = error
+        }
+        let failure = try XCTUnwrap(thrown)
+        guard let backend = failure as? BackendFailure, case .notSetUp = backend else {
+            return XCTFail("Both calls missing must read as not set up, got \(failure)")
+        }
+        XCTAssertEqual(PushStoreFailure.reason(failure), "sq8_register_device_token is not set up.", "The debug footer says the register function is not set up, not a generic 500")
+        let available = await absent.pushTokenRPCAvailable()
+        XCTAssertFalse(available, "A 404 / PGRST202 on the real POST is remembered")
+        XCTAssertEqual(hidden.requests.map(\.httpMethod), ["POST", "POST"], "The 0039 call, then the old 2-argument call; no GET probe")
+        let extended = try body(hidden.requests[0])
+        XCTAssertEqual(extended["device_bundle_id"] as? String, "com.example.codSquadApp")
+        XCTAssertEqual(extended["device_apns_environment"] as? String, "production")
+        let fallback = try body(hidden.requests[1])
+        XCTAssertEqual(Set(fallback.keys), ["device_token", "device_platform"], "The fallback is the old 2-argument body")
+        XCTAssertEqual(fallback["device_token"] as? String, "abc")
+
+        let present = ScriptedTransport(responses: [
+            (204, Data()),
+            (204, Data())
+        ])
+        let service = SupabaseSquadService(
+            config: config, accessToken: "access", transport: present, presence: FunctionPresence(),
+            deviceBundleIdentifier: "com.example.codSquadApp",
+            deviceAPNsEnvironment: PushAPNsEnvironment.production
+        )
+        let ready = await service.pushTokenRPCAvailable()
+        XCTAssertTrue(ready)
+        try await service.registerPushToken("abc")
+        try await service.unregisterPushToken("abc")
+        XCTAssertFalse(present.requests.contains { $0.httpMethod == "GET" }, "No GET probe")
+        let posts = present.requests.filter { $0.httpMethod == "POST" }
+        XCTAssertEqual(posts.count, 2)
+        let registered = try body(posts[0])
+        XCTAssertEqual(registered["device_token"] as? String, "abc")
+        XCTAssertEqual(registered["device_platform"] as? String, "ios")
+        XCTAssertEqual(registered["device_bundle_id"] as? String, "com.example.codSquadApp", "A server with 0039 takes the first call")
+        let removed = try JSONSerialization.jsonObject(with: posts[1].httpBody ?? Data()) as? [String: Any]
+        XCTAssertEqual(removed?["device_token"] as? String, "abc")
+        XCTAssertTrue(posts[0].url?.path.hasSuffix("sq8_register_device_token") == true)
+        XCTAssertTrue(posts[1].url?.path.hasSuffix("sq8_unregister_device_token") == true)
     }
 
     func testBundleNormalization() {

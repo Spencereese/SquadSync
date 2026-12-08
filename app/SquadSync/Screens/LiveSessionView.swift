@@ -5070,6 +5070,12 @@ struct LiveSessionView: View {
                 .accessibilityIdentifier("send-message")
             }
             .frame(maxHeight: composerLine * 3)
+            // A max-height frame is flexible, so the stack hands it all of its cap:
+            // at AX5 that's ~200 pt of empty composer around a ~45 pt row, which left
+            // the chat under 40% of the screen (testHeaderIsOneRowAtLargeText). At
+            // accessibility sizes the row takes only the height it needs (still
+            // capped); default sizes keep their current look.
+            .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
         }
     }
 

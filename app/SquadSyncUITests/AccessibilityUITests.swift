@@ -2619,6 +2619,28 @@ final class AccessibilityUITests: XCTestCase {
             .firstMatch
     }
 
+    /// Scrolls until the top edge of a photo bubble is inside the visible list, so the
+    /// photos (the top of the bubble, above any caption) are on screen. scrollChat only
+    /// needs the bubble's centre on screen and hittable. Since the AX5 composer fix
+    /// made the list ~140 pt taller, two drags did that for Alex's captioned photo
+    /// while its photo was still above the list and only the caption "loadout" showed:
+    /// tapPhoto then clamped its point to the list's top and hit the caption, which
+    /// selects the message instead of opening the viewer (testPhotosAtAX5).
+    /// The bubble's accessibility frame is its full layout frame, even where the list
+    /// clips it, so its top edge tells whether the photos are showing.
+    private func revealTopOfPhotoBubble(_ bubble: XCUIElement, list: XCUIElement, maxDrags: Int = 12) {
+        guard list.exists else { return }
+        for _ in 0..<maxDrags {
+            guard let frame = try? bubble.snapshot().frame, !frame.isEmpty else { return }
+            let visible = list.frame
+            // Top inside the list, with room below it for the tap.
+            if frame.minY >= visible.minY, frame.minY + 44 <= visible.maxY { return }
+            // Top above the list: older messages are up, so pull the content down.
+            // Top at or below the list's bottom: push the content up.
+            dragChat(list, towardOlder: frame.minY < visible.minY, fraction: 1.0 / 6.0)
+        }
+    }
+
     /// Taps the photos in a photo bubble, near the top: below them is the caption,
     /// whose tap selects the message instead of opening the viewer. Only inside
     /// the part of the bubble the list actually shows. At AX5 a photo bubble can be taller
@@ -2626,13 +2648,17 @@ final class AccessibilityUITests: XCTestCase {
     /// own frame can land on the header's Members button and open the panel.
     private func tapPhoto(_ bubble: XCUIElement, in app: XCUIApplication) {
         let list = app.scrollViews["message-list"]
+        revealTopOfPhotoBubble(bubble, list: list)
         let frame = bubble.frame
         let visible = list.exists ? frame.intersection(list.frame) : frame
         guard !visible.isNull, visible.height > 0, frame.height > 0 else {
             bubble.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
             return
         }
-        let wanted = frame.minY + frame.height * 0.15
+        // At most 60 pt below the bubble's top: a single photo in the thread is at
+        // least 135 pt tall (240 pt wide, cropped at 16:9), so this stays on the photos
+        // even when an AX5 caption makes the bubble several times taller.
+        let wanted = frame.minY + min(frame.height * 0.15, 60)
         let y = min(max(wanted, visible.minY + 8), visible.maxY - 8)
         let x = visible.midX
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y)).tap()

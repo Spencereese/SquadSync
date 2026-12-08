@@ -103,3 +103,27 @@ Deno.test("a photo original is quoted as Photo, with its sender when known", () 
     "Alex: 3 photos: Lobby's up");
   assertEquals(bumpBanner({ bumper_name: "Jordan", original_body: "Photo: nice" }).body, "Photo: nice");
 });
+
+// Compatibility between the deployed v13 function and proposed 0040. 0040 adds
+// original_sender_name and original_unsent to the context rows; the rows below
+// are what PostgREST returns for each shape.
+const oldShapeRow = { kind: "bump", bumper_name: "Jordan", original_body: "Who's on tonight?" };
+const newShapeRow = { ...oldShapeRow, original_sender_name: "Alex", original_unsent: false };
+
+Deno.test("the new banner code reads the old context shape (0040 not applied)", () => {
+  assertEquals(bumpBanner(oldShapeRow), { title: "Jordan bumped a message", body: "Who's on tonight?" });
+  assertEquals(
+    bumpBanner({ ...oldShapeRow, original_body: "Message unsent" }),
+    { title: "Jordan bumped a message", body: "Message unsent" },
+    "0036 already writes Message unsent into an unsent original's body",
+  );
+  assertEquals(bumpBanner({ ...oldShapeRow, original_body: "2 photos: Lobby's up" }).body, "2 photos: Lobby's up");
+});
+
+Deno.test("the new banner code reads the new context shape (0040 applied)", () => {
+  assertEquals(bumpBanner(newShapeRow), { title: "Jordan bumped a message", body: "Alex: Who's on tonight?" });
+  assertEquals(
+    bumpBanner({ ...newShapeRow, original_body: "Message unsent", original_unsent: true }),
+    { title: "Jordan bumped a message", body: "Message unsent" },
+  );
+});

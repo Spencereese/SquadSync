@@ -1,5 +1,13 @@
 import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { buildApnsPayload, missingApnsSecrets } from "./apns.ts";
+import {
+  apnsEnvironmentFor,
+  apnsRetryLogLine,
+  apnsTopicFor,
+  buildApnsPayload,
+  isBadDeviceToken,
+  missingApnsSecrets,
+  otherApnsEnvironment,
+} from "./apns.ts";
 
 Deno.test("a message tap carries the squad and the message", () => {
   const payload = buildApnsPayload({
@@ -36,4 +44,40 @@ Deno.test("the APNs key names are the human gate", () => {
     }),
     [],
   );
+});
+
+Deno.test("apns-topic follows the bundle that registered the token", () => {
+  const fallback = "com.spencereese.squadsync";
+  // Not recorded (server without 0039, or an older build): the secret, as before.
+  assertEquals(apnsTopicFor(undefined, fallback), fallback);
+  assertEquals(apnsTopicFor(null, fallback), fallback);
+  assertEquals(apnsTopicFor("  ", fallback), fallback);
+  // A known app.
+  assertEquals(apnsTopicFor("com.example.codSquadApp", fallback), "com.example.codSquadApp");
+  assertEquals(apnsTopicFor("com.spencereese.squadsync", fallback), "com.spencereese.squadsync");
+  // Unknown bundles never become a topic.
+  assertEquals(apnsTopicFor("com.someone.else", fallback), fallback);
+  // If the secret itself is the SquadPulse bundle, a SquadSync token still gets its own.
+  assertEquals(apnsTopicFor("com.spencereese.squadsync", "com.example.codSquadApp"), "com.spencereese.squadsync");
+});
+
+Deno.test("the APNs host follows the token's recorded environment", () => {
+  assertEquals(apnsEnvironmentFor("production", true), "production");
+  assertEquals(apnsEnvironmentFor("sandbox", false), "sandbox");
+  assertEquals(apnsEnvironmentFor(" Production ", true), "production");
+  // Not recorded, or unknown: the global APNS_SANDBOX setting, as before.
+  assertEquals(apnsEnvironmentFor(undefined, true), "sandbox");
+  assertEquals(apnsEnvironmentFor(null, false), "production");
+  assertEquals(apnsEnvironmentFor("staging", false), "production");
+  assertEquals(otherApnsEnvironment("sandbox"), "production");
+  assertEquals(otherApnsEnvironment("production"), "sandbox");
+});
+
+Deno.test("only a 400 BadDeviceToken earns the other-host retry", () => {
+  assertEquals(isBadDeviceToken(400, { reason: "BadDeviceToken" }), true);
+  assertEquals(isBadDeviceToken(400, { reason: "DeviceTokenNotForTopic" }), false);
+  assertEquals(isBadDeviceToken(403, { reason: "BadDeviceToken" }), false);
+  assertEquals(isBadDeviceToken(400, null), false);
+  const line = apnsRetryLogLine({ from: "sandbox", to: "production", outcome: "sent", status: 200 });
+  assertEquals(line, "sq8-notify-message apns retry other host from=sandbox to=production outcome=sent status=200");
 });

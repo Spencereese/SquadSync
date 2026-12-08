@@ -116,7 +116,10 @@ async function run(
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 
-function standardRespond(rows: Array<{ token: string; platform: string }>, context: unknown[]) {
+function standardRespond(
+  rows: Array<{ token: string; platform: string; bundle_id?: string | null; apns_environment?: string | null }>,
+  context: unknown[],
+) {
   return (call: Call): Response => {
     if (call.url.endsWith("/rpc/sq8_message_push_targets")) return json(rows);
     if (call.url.endsWith("/rpc/sq8_thread_push_targets")) return json(rows);
@@ -385,10 +388,16 @@ Deno.test("an APNs refusal that isn't a 410 is counted and returned, and the tok
   assertEquals(result.failed, 1);
   assertEquals(result.failures, [{ platform: "ios", status: 400, reason: "BadDeviceToken", token: "…fe11ed" }]);
   assertEquals(calls.some((call) => call.url.endsWith("/rpc/sq8_drop_device_token")), false, "only a 410 drops a token");
-  assertEquals(lines.length, 1);
-  assertEquals(lines[0].includes("status=400"), true);
-  assertEquals(lines[0].includes("reason=BadDeviceToken"), true);
-  assertEquals(lines[0].includes(refusedToken), false, "the full token is never logged");
+  // One retry on the other APNs host (also refused here), logged without the token.
+  assertEquals(calls.filter((call) => call.url.includes("/3/device/")).map((call) => new URL(call.url).host), [
+    "api.sandbox.push.apple.com",
+    "api.push.apple.com",
+  ]);
+  assertEquals(lines.length, 2);
+  assertEquals(lines[0], "sq8-notify-message apns retry other host from=sandbox to=production outcome=refused status=400");
+  assertEquals(lines[1].includes("status=400"), true);
+  assertEquals(lines[1].includes("reason=BadDeviceToken"), true);
+  assertEquals(lines.some((line) => line.includes(refusedToken)), false, "the full token is never logged");
   assertEquals(JSON.stringify(result).includes(refusedToken), false, "nor returned");
 });
 
@@ -680,4 +689,129 @@ Deno.test("a new message with deleted_at null still pushes", async () => {
   );
   assertEquals(status, 200);
   assertEquals(result.sent, 1);
+});
+
+Deno.test("each iOS token is sent with the bundle id of the app that registered it", async () => {
+  const { status, result, calls } = await run(
+    {
+      type: "INSERT",
+      table: "sq8_messages",
+      schema: "public",
+      record: { id: "00000000-0000-0000-0000-00000000a001", squad_id: squad, sender_id: sender, body: "gg" },
+    },
+    standardRespond([
+      { token: "pulse-token", platform: "ios", bundle_id: "com.example.codSquadApp" },
+      { token: "sync-token", platform: "ios", bundle_id: "com.spencereese.squadsync" },
+      { token: "old-token", platform: "ios", bundle_id: null },
+      { token: "odd-token", platform: "ios", bundle_id: "com.someone.else" },
+    ], []),
+  );
+  assertEquals(status, 200);
+  assertEquals(result.sent, 4);
+  const topic = (token: string) =>
+    calls.find((call) => call.url.endsWith(`/3/device/${token}`))!.headers["apns-topic"];
+  assertEquals(topic("pulse-token"), "com.example.codSquadApp");
+  assertEquals(topic("sync-token"), "com.spencereese.squadsync");
+  assertEquals(topic("old-token"), "com.spencereese.squadsync");
+  assertEquals(topic("odd-token"), "com.spencereese.squadsync");
+});
+
+Deno.test("a side-thread reply also uses each token's own bundle", async () => {
+  const { status, calls } = await run(
+    {
+      type: "INSERT",
+      table: "sq8_thread_messages",
+      schema: "public",
+      record: { id: reply, thread_id: thread, squad_id: squad, sender_id: sender, body: "on in 5" },
+    },
+    standardRespond(
+      [{ token: "pulse-token", platform: "ios", bundle_id: "com.example.codSquadApp" }],
+      [{ thread_kind: "side_group", thread_title: "Ranked", sender_name: "Riley" }],
+    ),
+  );
+  assertEquals(status, 200);
+  const apns = calls.find((call) => call.url.includes("/3/device/"))!;
+  assertEquals(apns.headers["apns-topic"], "com.example.codSquadApp");
+  assertEquals(apns.headers["apns-collapse-id"], `thread:${thread}`);
+});
+
+const squadMessageWebhook = {
+  type: "INSERT",
+  table: "sq8_messages",
+  schema: "public",
+  record: { id: "00000000-0000-0000-0000-00000000a001", squad_id: squad, sender_id: sender, body: "gg" },
+};
+
+function apnsHosts(calls: Call[]): string[] {
+  return calls.filter((call) => call.url.includes("/3/device/")).map((call) => new URL(call.url).host);
+}
+
+Deno.test("each iOS token goes to the APNs host of its recorded environment", async () => {
+  const { status, result, calls } = await run(
+    squadMessageWebhook,
+    standardRespond([
+      { token: "tf-token", platform: "ios", bundle_id: "com.example.codSquadApp", apns_environment: "production" },
+      { token: "dev-token", platform: "ios", bundle_id: "com.spencereese.squadsync", apns_environment: "sandbox" },
+      { token: "old-token", platform: "ios", apns_environment: null },
+    ], []),
+  );
+  assertEquals(status, 200);
+  assertEquals(result.sent, 3);
+  const host = (token: string) =>
+    new URL(calls.find((call) => call.url.endsWith(`/3/device/${token}`))!.url).host;
+  // APNS_SANDBOX is unset in the test, so the global default is sandbox.
+  assertEquals(host("tf-token"), "api.push.apple.com");
+  assertEquals(host("dev-token"), "api.sandbox.push.apple.com");
+  assertEquals(host("old-token"), "api.sandbox.push.apple.com");
+  const topic = (token: string) =>
+    calls.find((call) => call.url.endsWith(`/3/device/${token}`))!.headers["apns-topic"];
+  assertEquals(topic("tf-token"), "com.example.codSquadApp");
+});
+
+Deno.test("BadDeviceToken on the recorded host is retried once on the other host", async () => {
+  const { value, lines } = await quietly(() =>
+    run(squadMessageWebhook, (call) => {
+      if (call.url.startsWith("https://api.push.apple.com/3/device/")) {
+        return json({ reason: "BadDeviceToken" }, 400);
+      }
+      if (call.url.includes("/3/device/")) return new Response(null, { status: 200 });
+      return standardRespond(
+        [{ token: "moved-token", platform: "ios", apns_environment: "production" }],
+        [],
+      )(call);
+    })
+  );
+  const { result, calls } = value;
+  assertEquals(result.sent, 1);
+  assertEquals(result.failed, 0);
+  assertEquals(apnsHosts(calls), ["api.push.apple.com", "api.sandbox.push.apple.com"]);
+  assertEquals(lines, [
+    "sq8-notify-message apns retry other host from=production to=sandbox outcome=sent status=200",
+  ]);
+});
+
+Deno.test("a refusal that isn't BadDeviceToken is not retried", async () => {
+  const { result, calls } = await run(squadMessageWebhook, (call) => {
+    if (call.url.includes("/3/device/")) return json({ reason: "DeviceTokenNotForTopic" }, 400);
+    return standardRespond([{ token: "ios-token", platform: "ios" }], [])(call);
+  });
+  assertEquals(result.sent, 0);
+  assertEquals(result.failed, 1);
+  assertEquals(apnsHosts(calls).length, 1);
+});
+
+Deno.test("a 410 on the retry drops the token", async () => {
+  const { result, calls } = await run(squadMessageWebhook, (call) => {
+    if (call.url.startsWith("https://api.sandbox.push.apple.com/3/device/")) {
+      return json({ reason: "BadDeviceToken" }, 400);
+    }
+    if (call.url.includes("/3/device/")) return json({ reason: "Unregistered" }, 410);
+    if (call.url.endsWith("/rpc/sq8_drop_device_token")) return new Response(null, { status: 204 });
+    return standardRespond([{ token: "gone-token", platform: "ios" }], [])(call);
+  });
+  assertEquals(result.sent, 0);
+  assertEquals(result.dropped, 1);
+  assertEquals(result.failed, 0);
+  assertEquals(apnsHosts(calls).length, 2);
+  assertEquals(calls.filter((call) => call.url.endsWith("/rpc/sq8_drop_device_token")).length, 1);
 });

@@ -1,27 +1,42 @@
-// Deployed on sfckxrnoiwetmzdycqaa (Nov 26, 2026) for sq8_messages. The side-thread
-// path below is not deployed, and needs 0026 plus its own webhook (README.md).
-// The Game on path (a sq8_spot_calls INSERT with kind = 'game_on') is not
-// deployed either, and needs 0028 plus its own webhook (README.md).
-// The bump path (a sq8_messages record with kind = 'bump') is not deployed, and
-// needs 0032 plus 0033 (which adds kind to that webhook's record). Without
-// `kind` in the record a message keeps the plain "New message" banner.
-// The photo path (kind = 'photo') is not deployed, and needs 0034 + 0035 (and
-// 0033 for `kind` in the record): "<Name> sent a photo: <caption>".
-// Unsend (0036) is an UPDATE and never pushes: the trigger is AFTER INSERT, and
-// this function also ignores UPDATE/DELETE bodies and rows with deleted_at.
-// A new sq8_messages row notifies the other current members of that squad.
-// Recipients come from sq8.message_push_targets, which drops the sender.
-// A new sq8_thread_messages row (a side-thread reply, its own webhook) notifies
-// that thread's members who are still in the squad, from
-// sq8.thread_push_targets (0026), which also drops the sender.
+// Live on sfckxrnoiwetmzdycqaa as version 12 (updated Nov 29, 2026, 8:45 PM CT).
+// Version 12 handles every path below:
+// - Squad messages: a new sq8_messages row notifies the other current members
+//   of that squad. Recipients come from sq8.message_push_targets, which drops
+//   the sender.
+// - Side-thread replies (0026 targets, 0031 webhook on sq8_thread_messages).
+// - Game on (a sq8_spot_calls INSERT with kind = 'game_on'; 0028, 0031 webhook).
+// - Bump (a sq8_messages record with kind = 'bump'; 0032, and 0033 which adds
+//   kind to that webhook's record).
+// - Photo (kind = 'photo'; 0034 + 0035, and 0033 for kind in the record):
+//   "<Name> sent a photo: <caption>".
+// - Unsend (0036) is an UPDATE and never pushes: the trigger is AFTER INSERT,
+//   and this function also ignores UPDATE/DELETE bodies and rows with deleted_at.
+// A side-thread reply notifies that thread's members who are still in the
+// squad, from sq8.thread_push_targets (0026), which also drops the sender.
 // This function uses the service role, so it must not trust a client-supplied
 // recipient list. FCM is HTTP v1 with a service-account JWT, not the legacy
 // server key.
 // A refused send that isn't a dead token is counted in `failed`, logged with
 // its status and reason, and returned in `failures` (failures.ts). Tokens are
 // only ever shown by their last six characters.
+// Not deployed (proposed 0039): each iOS token is sent with the bundle id and
+// the APNs environment (sandbox or production) its app recorded when it
+// registered the token. A token with no record keeps APNS_BUNDLE_ID and the
+// global APNS_SANDBOX setting. A 400 BadDeviceToken is retried once on the
+// other APNs host.
 
-import { apnsAuthorization, apnsHost, buildApnsPayload, missingApnsSecrets } from "./apns.ts";
+import {
+  type ApnsEnvironment,
+  apnsAuthorization,
+  apnsEnvironmentFor,
+  apnsHost,
+  apnsRetryLogLine,
+  apnsTopicFor,
+  buildApnsPayload,
+  isBadDeviceToken,
+  missingApnsSecrets,
+  otherApnsEnvironment,
+} from "./apns.ts";
 import { unauthorizedResponse, webhookAuthorized } from "./auth.ts";
 import {
   type PushFailure,
@@ -81,6 +96,17 @@ type MessageRecord = {
   id?: string;
   squad_id?: string;
   sender_id?: string;
+};
+
+/// One device a notification goes to, from sq8_message_push_targets or
+/// sq8_thread_push_targets. bundle_id (0039) is the app that registered the
+/// token; absent or null on a server without 0039, and then the topic is
+/// APNS_BUNDLE_ID.
+type PushTargetRow = {
+  token: string;
+  platform: string;
+  bundle_id?: string | null;
+  apns_environment?: string | null;
 };
 
 /// What one notification carries, per platform. The squad path and the thread
@@ -228,7 +254,7 @@ Deno.serve(async (request) => {
   const url = Deno.env.get("SUPABASE_URL")!;
   const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
-  let rows: Array<{ token: string; platform: string }>;
+  let rows: Array<PushTargetRow>;
   let content: Delivery;
   if (isGameOnWebhook(payload)) {
     // A Game on: the group's other members, like a chat message, with its own banner.
@@ -256,7 +282,7 @@ Deno.serve(async (request) => {
         { status: 502, headers: cors },
       );
     }
-    rows = await targets.json() as Array<{ token: string; platform: string }>;
+    rows = await targets.json() as Array<PushTargetRow>;
     let context: GameOnContext | null = null;
     if (rows.length > 0) {
       // The banner still goes out (with plain wording) if this read fails.
@@ -293,7 +319,7 @@ Deno.serve(async (request) => {
         { status: 502, headers: cors },
       );
     }
-    rows = await targets.json() as Array<{ token: string; platform: string }>;
+    rows = await targets.json() as Array<PushTargetRow>;
     let context: ThreadContext | null = null;
     if (rows.length > 0) {
       // The banner still goes out (with plain wording) if this read fails.
@@ -340,7 +366,7 @@ Deno.serve(async (request) => {
         { status: 502, headers: cors },
       );
     }
-    rows = await targets.json() as Array<{ token: string; platform: string }>;
+    rows = await targets.json() as Array<PushTargetRow>;
     const bump = readBumpRecord((payload as { record?: unknown }).record);
     const photo = readPhotoRecord((payload as { record?: unknown }).record);
     if (photo) {
@@ -420,33 +446,52 @@ Deno.serve(async (request) => {
     failures.push(failure);
     console.warn(failureLogLine(failure));
   };
+  // One APNs POST to one host. Returns the response, or the thrown error.
+  const apnsBundleFallback = apnsEnv.APNS_BUNDLE_ID ?? "";
+  const postApns = async (
+    environment: ApnsEnvironment,
+    row: PushTargetRow,
+  ): Promise<{ response: Response | null; error: unknown }> => {
+    try {
+      const response = await fetch(
+        `${apnsHost(environment === "sandbox")}/3/device/${row.token}`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `bearer ${apnsBearer}`,
+            "apns-topic": apnsTopicFor(row.bundle_id, apnsBundleFallback),
+            "apns-push-type": "alert",
+            "apns-priority": "10",
+            ...content.apnsHeaders,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(content.apns()),
+        },
+      );
+      return { response, error: null };
+    } catch (error) {
+      return { response: null, error };
+    }
+  };
+
   for (const row of rows) {
     if (row.platform === "ios") {
       if (!apnsBearer || !apnsEnv.APNS_BUNDLE_ID) {
         skipped += 1;
         continue;
       }
-      let response: Response;
-      try {
-        response = await fetch(
-          `${apnsHost(Deno.env.get("APNS_SANDBOX") !== "false")}/3/device/${row.token}`,
-          {
-            method: "POST",
-            headers: {
-              authorization: `bearer ${apnsBearer}`,
-              "apns-topic": apnsEnv.APNS_BUNDLE_ID,
-              "apns-push-type": "alert",
-              "apns-priority": "10",
-              ...content.apnsHeaders,
-              "content-type": "application/json",
-            },
-            body: JSON.stringify(content.apns()),
-          },
-        );
-      } catch (error) {
-        fail(networkFailure("ios", row.token, error));
+      // Per token (0039): a recorded sandbox/production picks the host; no
+      // record keeps the global APNS_SANDBOX setting.
+      const environment = apnsEnvironmentFor(
+        row.apns_environment,
+        Deno.env.get("APNS_SANDBOX") !== "false",
+      );
+      const first = await postApns(environment, row);
+      if (!first.response) {
+        fail(networkFailure("ios", row.token, first.error));
         continue;
       }
+      const response = first.response;
       if (response.ok) {
         await response.body?.cancel();
         sent += 1;
@@ -458,6 +503,39 @@ Deno.serve(async (request) => {
         const removed = await rpc(url, key, "sq8_drop_device_token", { device_token: row.token });
         if (removed.ok) dropped += 1;
         await removed.body?.cancel();
+        continue;
+      }
+      if (isBadDeviceToken(response.status, refusal)) {
+        // BadDeviceToken can mean the token belongs to the other environment.
+        // A refused send delivered nothing, so one retry on the other host
+        // can't show the notification twice. At most one retry per token.
+        const other = otherApnsEnvironment(environment);
+        const retry = await postApns(other, row);
+        if (!retry.response) {
+          console.warn(apnsRetryLogLine({ from: environment, to: other, outcome: "unreachable", status: 0 }));
+          fail(apnsFailure(row.token, response.status, refusal));
+          continue;
+        }
+        if (retry.response.ok) {
+          await retry.response.body?.cancel();
+          console.warn(apnsRetryLogLine({ from: environment, to: other, outcome: "sent", status: retry.response.status }));
+          sent += 1;
+          continue;
+        }
+        console.warn(apnsRetryLogLine({
+          from: environment,
+          to: other,
+          outcome: "refused",
+          status: retry.response.status,
+        }));
+        if (retry.response.status === 410) {
+          const removed = await rpc(url, key, "sq8_drop_device_token", { device_token: row.token });
+          if (removed.ok) dropped += 1;
+          await removed.body?.cancel();
+          continue;
+        }
+        // Report the first refusal: it is the host the token was meant for.
+        fail(apnsFailure(row.token, response.status, refusal));
         continue;
       }
       fail(apnsFailure(row.token, response.status, refusal));

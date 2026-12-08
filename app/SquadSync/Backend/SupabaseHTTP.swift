@@ -288,6 +288,10 @@ final class FunctionPresence: @unchecked Sendable {
     static let steamPresence = "sq8-steam-presence"
     static let registerDeviceToken = "sq8_register_device_token"
     static let unregisterDeviceToken = "sq8_unregister_device_token"
+    /// Not a function: remembers that `sq8_register_device_token` refused the
+    /// optional `device_bundle_id` / `device_apns_environment` arguments (0039
+    /// not applied).
+    static let registerDeviceTokenBundle = "sq8_register_device_token.device_bundle_id"
 
     private let lock = NSLock()
     private var missing: Set<String> = []

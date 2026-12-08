@@ -324,3 +324,82 @@ enum LiveShellCopy {
         }
     }
 }
+
+/// Which app registered a push token (migration 0039, `sq8_device_tokens.bundle_id`).
+/// APNs only delivers when `apns-topic` is the bundle id of the app that got the
+/// token, and the TestFlight build is SquadPulse (`com.example.codSquadApp`)
+/// while the repo's bundle id is `com.spencereese.squadsync`. The app sends its
+/// own bundle id when it registers its token; the sender picks the topic.
+/// Keep `known` in step with `knownApnsBundleIds` in the notify function.
+enum PushBundle {
+    static let squadSync = "com.spencereese.squadsync"
+    static let squadPulse = "com.example.codSquadApp"
+    static let known: Set<String> = [squadSync, squadPulse]
+
+    /// The bundle id to send, or nil when there isn't a usable one.
+    static func normalized(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty, trimmed.count <= 255 else { return nil }
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-")
+        guard trimmed.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
+        return trimmed
+    }
+}
+
+/// Which APNs host a device token belongs to (migration 0039,
+/// `sq8_device_tokens.apns_environment`): "sandbox" or "production".
+///
+/// How the app decides, most honest first:
+/// 1. The embedded provisioning profile (`embedded.mobileprovision`) carries the
+///    `aps-environment` entitlement the build was signed with: `development`
+///    means sandbox, `production` means production. A TestFlight or App Store
+///    build is re-signed with a distribution profile, so this says production
+///    even though the repo's SquadSync.entitlements says development.
+/// 2. No profile (the simulator, or an unsigned build): a DEBUG build is
+///    sandbox, a Release build is production.
+enum PushAPNsEnvironment {
+    static let sandbox = "sandbox"
+    static let production = "production"
+
+    /// `development` / `production` from the profile -> sandbox / production.
+    static func fromAPSEnvironment(_ value: String?) -> String? {
+        switch value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "development": return sandbox
+        case "production": return production
+        default: return nil
+        }
+    }
+
+    /// Reads `aps-environment` out of an embedded.mobileprovision. The file is a
+    /// CMS (PKCS#7) blob with an XML plist inside; the plist is cut out and parsed.
+    static func apsEnvironment(inProfile data: Data) -> String? {
+        guard let start = data.range(of: Data("<?xml".utf8)),
+              let end = data.range(of: Data("</plist>".utf8), in: start.lowerBound..<data.endIndex)
+        else { return nil }
+        let plistData = data.subdata(in: start.lowerBound..<end.upperBound)
+        guard let plist = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil),
+              let dict = plist as? [String: Any],
+              let entitlements = dict["Entitlements"] as? [String: Any]
+        else { return nil }
+        return entitlements["aps-environment"] as? String
+    }
+
+    static func resolve(profileData: Data?, debugBuild: Bool) -> String {
+        if let profileData, let mapped = fromAPSEnvironment(apsEnvironment(inProfile: profileData)) {
+            return mapped
+        }
+        return debugBuild ? sandbox : production
+    }
+
+    /// The running app's environment.
+    static func current(bundle: Bundle = .main) -> String {
+        let profile = bundle.url(forResource: "embedded", withExtension: "mobileprovision")
+            .flatMap { try? Data(contentsOf: $0) }
+        #if DEBUG
+        let debugBuild = true
+        #else
+        let debugBuild = false
+        #endif
+        return resolve(profileData: profile, debugBuild: debugBuild)
+    }
+}

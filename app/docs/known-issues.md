@@ -94,3 +94,21 @@ step is the minimal LazyVStack repro below, and this change can be reverted.
 - Old app builds read `sq8_read_open_spot`, so once 0028 is live they can show a Game on as a spot call. Its `join_until` is the idle deadline, so it expires on the same clock.
 - The spot card, Who's in board and presence strip code is still in the app, unused, for the round 2 cleanup.
 - The invite link is a custom scheme (`squadsync://join/CODE`). Some apps don't make it tappable, so the share text includes the code. A universal link needs a domain, an apple-app-site-association file and the Associated Domains entitlement.
+
+## Header test at AX5: the empty composer, not the header (Dec 7, 2026)
+
+`testHeaderIsOneRowAtLargeText` failed on ios/main 49e76eb and PR51 3b38319 with the
+chat list at 311.7 pt, under the 349.6 pt (40% of 874) it needs. The pinned area and
+the header were not the cause. The message list starts at y=321 and ends at y=633,
+but the composer row sits at about y=722–748, with empty space above and below it.
+
+The composer row has `.frame(maxHeight: composerLine * 3)`. `composerLine` is a
+`@ScaledMetric` that is about 68 pt at AX5, so the cap is about 206 pt. A frame that
+only sets a maximum is flexible, so the VStack gave it the full cap. The row ended up
+centred in roughly 200 pt of composer.
+
+Fix (branch ios/large-text-header): at accessibility sizes only, add
+`.fixedSize(horizontal: false, vertical: true)` after the cap. The row then takes its
+ideal height, still capped at 3 lines, and the list gets back about 150 pt. Default
+sizes are unchanged. The header, the pinned card and the Game on button are unchanged.
+This has not been compiled or run on a Mac yet.

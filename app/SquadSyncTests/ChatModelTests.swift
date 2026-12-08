@@ -276,6 +276,64 @@ final class ChatModelTests: XCTestCase {
         XCTAssertNil(model.highlightedMessage)
     }
 
+    // MARK: Bump arrival (beta chat polish)
+
+    func testSomeoneElsesBumpArrivingLiveIsOutlined() async throws {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        XCTAssertTrue(model.freshBumps.isEmpty)
+        let mock = try XCTUnwrap(model.mockChatService)
+        let bump = try XCTUnwrap(mock.remoteBump(of: ChatPolishSeed.question, by: SpotSeed.jordan))
+        await model.pollNow()
+        XCTAssertTrue(model.log.entries.contains { $0.id == bump.id }, "The poll brought the bump in")
+        XCTAssertEqual(model.freshBumps, [bump.id], "Jordan's bump is outlined as new")
+        XCTAssertNil(model.highlightedMessage, "A bump landing doesn't jump the list anywhere")
+    }
+
+    func testYourOwnBumpIsNeverOutlinedAsNew() async {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        await model.bump(ChatPolishSeed.question)
+        XCTAssertTrue(model.log.entries.contains { $0.kind == .bump && $0.delivery == .sent })
+        await model.pollNow()
+        XCTAssertTrue(model.freshBumps.isEmpty)
+    }
+
+    func testABumpAlreadyThereAtTheFirstLoadIsNotNew() async throws {
+        let model = model(.chatPolish)
+        let mock = try XCTUnwrap(model.mockChatService)
+        XCTAssertNotNil(mock.remoteBump(of: ChatPolishSeed.question, by: SpotSeed.jordan))
+        await model.reloadChat()
+        await model.pollNow()
+        XCTAssertTrue(model.freshBumps.isEmpty, "History isn't news")
+    }
+
+    func testAPushOpenOutlinesTheMessageItOpened() async {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        model.requestOpen(messageId: ChatPolishSeed.question)
+        await model.openTask?.value
+        XCTAssertEqual(model.followSend, ChatPolishSeed.question)
+        XCTAssertEqual(model.highlightedMessage, ChatPolishSeed.question, "The pushed message is outlined for a moment")
+    }
+
+    func testTappingAReplyQuoteJumpsToTheOriginalAndOutlinesIt() async {
+        let model = model(.chatPolish)
+        await model.reloadChat()
+        await model.openReplied(ChatPolishSeed.question)
+        XCTAssertEqual(model.followSend, ChatPolishSeed.question)
+        XCTAssertEqual(model.highlightedMessage, ChatPolishSeed.question)
+    }
+
+    func testTappingAReplyQuotePagesBackForAnOldOriginal() async {
+        let model = model(.chatLongHistory)
+        await model.reloadChat()
+        XCTAssertFalse(model.log.entries.contains { $0.id == ChatLongSeed.id(0) })
+        await model.openReplied(ChatLongSeed.id(0))
+        XCTAssertTrue(model.log.entries.contains { $0.id == ChatLongSeed.id(0) })
+        XCTAssertEqual(model.highlightedMessage, ChatLongSeed.id(0))
+    }
+
     // MARK: Photos (0034 bucket, 0035 attachments)
 
     /// Small generated JPEGs straight into the tray, through the real encoder.

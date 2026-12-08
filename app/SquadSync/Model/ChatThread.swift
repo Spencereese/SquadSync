@@ -22,8 +22,17 @@ struct ChatReplyQuote: Equatable {
         return "\(sender): \(body)"
     }
 
+    /// Tapping the quote jumps to the original (paging back for it when it isn't
+    /// loaded), like Messenger. Not for an unsent original: there's nothing to see.
+    var opensOriginal: Bool { !unsent }
+
+    /// The quote's VoiceOver hint when it opens the original.
+    static let hint = "Shows the original message"
+
     var spoken: String {
-        if unsent { return "Replying to a message that was unsent" }
+        // Says the same words the quote shows ("Message unsent"), so what
+        // VoiceOver reads and what's drawn agree.
+        if unsent { return "Replying to \(ChatUnsend.quote)" }
         guard let body else { return "Replying to a message that isn't loaded" }
         return "Replying to \(sender ?? "a message"): \(body)"
     }
@@ -561,6 +570,82 @@ enum ChatBumpJump {
     static let highlightedValue = "Highlighted"
 }
 
+/// The squad chat's composer. Send is on only when there's something to send,
+/// like Messenger: text that isn't just spaces, or photos (a caption is optional),
+/// and not while picked photos are still being prepared.
+enum ChatComposer {
+    static func canSend(draft: String, photos: Int, preparing: Bool) -> Bool {
+        if preparing { return false }
+        if photos > 0 { return true }
+        return !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+/// Which haptic a chat moment gets. Few, and only where something changed that
+/// you might not be looking at. Send itself taps on the button; a plain message
+/// arriving is silent (that's what the push and the unread pill are for).
+enum ChatFeedback {
+    enum Event: Equatable, CaseIterable {
+        /// Your message or bump was refused or couldn't go out.
+        case sendFailed
+        /// You added or took back a reaction.
+        case reacted
+        /// Your bump reached the server.
+        case bumpSent
+        /// The server said no to your bump (too soon, already bumped…).
+        case bumpRefused
+        /// Someone else's bump landed while the chat was open.
+        case bumpArrived
+    }
+
+    enum Haptic: Equatable {
+        case tap
+        case selection
+        case success
+        case warning
+    }
+
+    static func haptic(for event: Event) -> Haptic {
+        switch event {
+        case .sendFailed, .bumpRefused: .warning
+        case .reacted: .selection
+        case .bumpSent: .success
+        case .bumpArrived: .tap
+        }
+    }
+}
+
+/// Someone else's bump landing while you're in the chat. A bump is meant to get
+/// attention, so the card that arrives live is outlined in the accent color for
+/// a few seconds (and its accessibility value says New bump), with one light
+/// haptic, instead of looking like any other row. Pure, so the rule is tested.
+enum ChatBumpArrival {
+    /// How long a fresh bump card stays outlined.
+    static let seconds: TimeInterval = 6
+    /// The card's accessibility value while it's outlined.
+    static let freshValue = "New bump"
+
+    /// Bumps by someone else that weren't in the chat before this read. Nothing
+    /// counts until the chat's first load is done (history isn't news), and your
+    /// own bump never does (you made it; it follows you to the bottom instead).
+    static func fresh(incoming: [ChatEntry], known: Set<UUID>, viewerId: UUID?, chatWasLoaded: Bool) -> [UUID] {
+        guard chatWasLoaded else { return [] }
+        var seen = Set<UUID>()
+        return incoming.compactMap { entry in
+            guard entry.kind == .bump, entry.senderId != viewerId, entry.delivery == .sent,
+                  !entry.isUnsent, !known.contains(entry.id), seen.insert(entry.id).inserted else { return nil }
+            return entry.id
+        }
+    }
+
+    /// The card's accessibility value: Highlighted wins (you just jumped to it),
+    /// then New bump, then nothing.
+    static func value(highlighted: Bool, fresh: Bool) -> String {
+        if highlighted { return ChatBumpJump.highlightedValue }
+        return fresh ? freshValue : ""
+    }
+}
+
 /// Bumps (0032): the card, the body a bump row carries, and what the server's
 /// refusals mean. Pure, so the rules are unit tested.
 enum ChatBump {
@@ -763,16 +848,21 @@ enum ChatJump {
         !pinned && hasMessages
     }
 
-    static func label(newCount: Int) -> String {
-        switch newCount {
+    /// `bumper` is who sent the newest unread bump: the pill says so, since a
+    /// bump is someone asking for attention, not just one more message.
+    static func label(newCount: Int, bumper: String? = nil) -> String {
+        let jump: String = switch newCount {
         case 0: "Jump to latest"
         case 1: "1 new message, jump to latest"
         default: "\(newCount) new messages, jump to latest"
         }
+        guard let bumper else { return jump }
+        return "\(bumper) bumped a message, \(jump.prefix(1).lowercased() + jump.dropFirst())"
     }
 
-    static func title(newCount: Int) -> String {
-        newCount == 0 ? "Latest" : "\(newCount) new"
+    static func title(newCount: Int, bumper: String? = nil) -> String {
+        if let bumper { return "\(bumper) bumped" }
+        return newCount == 0 ? "Latest" : "\(newCount) new"
     }
 }
 

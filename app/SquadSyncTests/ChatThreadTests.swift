@@ -964,3 +964,139 @@ final class ChatBumpMockServerTests: XCTestCase {
         XCTAssertEqual(receipt, .stored)
     }
 }
+
+/// Beta chat polish: someone else's bump arriving live is outlined (and says
+/// New bump), the haptics chat moments get, and the mock's live bump goes
+/// through the same guard as any bump.
+final class ChatBumpArrivalTests: XCTestCase {
+    private let me = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+    private let alex = UUID(uuidString: "00000000-0000-0000-0000-000000000012")!
+    private let squad = ChatSeed.squadId
+    private let start = Date(timeIntervalSince1970: 1_794_949_440)
+
+    private func entry(_ sender: UUID, kind: MessageKind = .bump, delivery: Delivery = .sent, unsent: Bool = false, id: UUID = UUID()) -> ChatEntry {
+        ChatEntry(id: id, senderId: sender, body: "Bumped: x", sentAt: start, delivery: delivery, kind: kind, bumpOfId: kind == .bump ? UUID() : nil, deletedAt: unsent ? start : nil)
+    }
+
+    func testOnlySomeoneElsesNewBumpIsFresh() {
+        let theirs = entry(alex)
+        let mine = entry(me)
+        let text = entry(alex, kind: .text)
+        let photo = entry(alex, kind: .photo)
+        let fresh = ChatBumpArrival.fresh(incoming: [theirs, mine, text, photo], known: [], viewerId: me, chatWasLoaded: true)
+        XCTAssertEqual(fresh, [theirs.id], "Your own bump and plain messages are never outlined")
+    }
+
+    func testABumpAlreadyInTheChatIsNotFreshAgain() {
+        let theirs = entry(alex)
+        XCTAssertEqual(ChatBumpArrival.fresh(incoming: [theirs], known: [theirs.id], viewerId: me, chatWasLoaded: true), [],
+                       "A poll re-reading a bump it already had doesn't outline it again")
+    }
+
+    func testHistoryBeforeTheFirstLoadIsNotNews() {
+        XCTAssertEqual(ChatBumpArrival.fresh(incoming: [entry(alex)], known: [], viewerId: me, chatWasLoaded: false), [])
+    }
+
+    func testUnsentOrUndeliveredBumpsAreNotFresh() {
+        let unsent = entry(alex, unsent: true)
+        let sending = entry(alex, delivery: .sending)
+        XCTAssertEqual(ChatBumpArrival.fresh(incoming: [unsent, sending], known: [], viewerId: me, chatWasLoaded: true), [])
+    }
+
+    func testTheSameBumpTwiceInOneReadIsOneArrival() {
+        let theirs = entry(alex)
+        XCTAssertEqual(ChatBumpArrival.fresh(incoming: [theirs, theirs], known: [], viewerId: me, chatWasLoaded: true), [theirs.id])
+    }
+
+    func testWithoutAViewerEveryonesBumpCounts() {
+        let theirs = entry(alex)
+        XCTAssertEqual(ChatBumpArrival.fresh(incoming: [theirs], known: [], viewerId: nil, chatWasLoaded: true), [theirs.id])
+    }
+
+    func testTheCardsValueSaysHighlightedThenNewBumpThenNothing() {
+        XCTAssertEqual(ChatBumpArrival.value(highlighted: true, fresh: true), ChatBumpJump.highlightedValue)
+        XCTAssertEqual(ChatBumpArrival.value(highlighted: false, fresh: true), "New bump")
+        XCTAssertEqual(ChatBumpArrival.value(highlighted: false, fresh: false), "")
+        XCTAssertGreaterThanOrEqual(ChatBumpArrival.seconds, 3, "Long enough to notice")
+        XCTAssertLessThanOrEqual(ChatBumpArrival.seconds, 10, "Short enough not to linger")
+    }
+
+    func testAReplyQuoteOpensItsOriginalUnlessItWasUnsent() {
+        let id = UUID()
+        XCTAssertTrue(ChatReplyQuote(id: id, sender: "Alex", body: "Who's on tonight?").opensOriginal)
+        XCTAssertTrue(ChatReplyQuote(id: id, sender: nil, body: nil).opensOriginal, "Not loaded yet: the tap pages back for it")
+        XCTAssertFalse(ChatReplyQuote(id: id, sender: "Alex", body: nil, unsent: true).opensOriginal)
+        XCTAssertEqual(ChatReplyQuote.hint, "Shows the original message")
+    }
+
+    func testSendIsOnOnlyWithSomethingToSend() {
+        XCTAssertFalse(ChatComposer.canSend(draft: "", photos: 0, preparing: false))
+        XCTAssertFalse(ChatComposer.canSend(draft: "  \n ", photos: 0, preparing: false), "Spaces aren't a message")
+        XCTAssertTrue(ChatComposer.canSend(draft: "gg", photos: 0, preparing: false))
+        XCTAssertTrue(ChatComposer.canSend(draft: "/spots", photos: 0, preparing: false), "A command still goes")
+        XCTAssertTrue(ChatComposer.canSend(draft: "", photos: 2, preparing: false), "Photos without a caption send")
+        XCTAssertFalse(ChatComposer.canSend(draft: "gg", photos: 1, preparing: true), "Not while photos are still being prepared")
+    }
+
+    func testThePillNamesWhoBumpedWhileTheBumpIsUnread() {
+        var log = ChatLog()
+        let jordan = UUID()
+        let older = ChatEntry(id: UUID(), senderId: alex, body: "Bumped: a", sentAt: start.addingTimeInterval(-60), delivery: .sent, kind: .bump, bumpOfId: UUID())
+        let newest = ChatEntry(id: UUID(), senderId: jordan, body: "Bumped: b", sentAt: start, delivery: .sent, kind: .bump, bumpOfId: UUID())
+        let mine = ChatEntry(id: UUID(), senderId: me, body: "Bumped: c", sentAt: start.addingTimeInterval(30), delivery: .sent, kind: .bump, bumpOfId: UUID())
+        let text = ChatEntry(id: UUID(), senderId: alex, body: "gg", sentAt: start.addingTimeInterval(40), delivery: .sent)
+        log.ingest([text, mine, newest, older])
+        XCTAssertEqual(log.unreadBumper(viewerId: me), jordan, "The newest unread bump by someone else, not yours")
+        log.markRead(at: start)
+        XCTAssertNil(log.unreadBumper(viewerId: me), "Read up to the bump: the pill stops naming it")
+        XCTAssertNil(ChatLog().unreadBumper(viewerId: me))
+
+        XCTAssertEqual(ChatJump.title(newCount: 2, bumper: "Jordan"), "Jordan bumped")
+        XCTAssertEqual(ChatJump.label(newCount: 2, bumper: "Jordan"), "Jordan bumped a message, 2 new messages, jump to latest")
+        XCTAssertEqual(ChatJump.label(newCount: 0, bumper: "Jordan"), "Jordan bumped a message, jump to latest")
+        XCTAssertEqual(ChatJump.label(newCount: 1), "1 new message, jump to latest", "No bump: unchanged")
+        XCTAssertEqual(ChatJump.title(newCount: 0), "Latest")
+    }
+
+    func testChatHaptics() {
+        XCTAssertEqual(ChatFeedback.haptic(for: .bumpArrived), .tap)
+        XCTAssertEqual(ChatFeedback.haptic(for: .bumpSent), .success)
+        XCTAssertEqual(ChatFeedback.haptic(for: .bumpRefused), .warning)
+        XCTAssertEqual(ChatFeedback.haptic(for: .sendFailed), .warning)
+        XCTAssertEqual(ChatFeedback.haptic(for: .reacted), .selection)
+        XCTAssertEqual(ChatFeedback.Event.allCases.count, 5, "A new chat moment needs its haptic decided here")
+    }
+
+    @MainActor
+    func testTheMocksLiveBumpGoesThroughTheGuard() async throws {
+        let chat = MockChatService()
+        var clock = start
+        chat.now = { clock }
+        let original = UUID()
+        chat.seed(RemoteMessage(id: original, squadId: squad, senderId: me, body: "Who's on tonight?", sentAt: start.addingTimeInterval(-600)))
+        let bump = try XCTUnwrap(chat.remoteBump(of: original, by: alex))
+        XCTAssertEqual(bump.kind, .bump)
+        XCTAssertEqual(bump.bumpOfId, original)
+        XCTAssertEqual(bump.senderId, alex)
+        XCTAssertEqual(bump.body, "Bumped: Who's on tonight?")
+        XCTAssertEqual(bump.sentAt, start, "The server's clock")
+        let rows = try await chat.history(squadId: squad)
+        XCTAssertEqual(rows.last?.id, bump.id, "The bump is the newest row")
+        clock = start.addingTimeInterval(120)
+        XCTAssertNil(chat.remoteBump(of: original, by: me), "Bumped in the last 10 minutes: refused like any bump")
+        XCTAssertNil(chat.remoteBump(of: UUID(), by: alex), "No original, no bump")
+    }
+}
+
+/// A reply quote whose original was unsent is read the way it's drawn:
+/// "Replying to Message unsent", never the original text.
+final class ChatUnsentQuoteSpeechTests: XCTestCase {
+    func testAnUnsentOriginalsQuoteIsReadAsMessageUnsent() {
+        let quote = ChatReplyQuote(id: UUID(), sender: "Alex", body: nil, unsent: true)
+        XCTAssertEqual(quote.text, "Message unsent")
+        XCTAssertEqual(quote.spoken, "Replying to Message unsent")
+        XCTAssertFalse(quote.opensOriginal)
+        let live = ChatReplyQuote(id: UUID(), sender: "Alex", body: "Who's on tonight?")
+        XCTAssertEqual(live.spoken, "Replying to Alex: Who's on tonight?")
+    }
+}

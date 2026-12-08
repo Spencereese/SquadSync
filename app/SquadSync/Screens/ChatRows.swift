@@ -162,7 +162,11 @@ struct ChatGroupHeader: View {
 /// The quoted message over a reply. Its own element so VoiceOver reads it first.
 struct ChatReplyQuoteView: View {
     let quote: ChatReplyQuote
+    /// Jumps to the original. Nil (or an unsent original) leaves the quote inert.
+    var open: (() -> Void)? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var opens: Bool { open != nil && quote.opensOriginal }
 
     var body: some View {
         HStack(alignment: .top, spacing: SQSpace.s) {
@@ -177,8 +181,13 @@ struct ChatReplyQuoteView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .fixedSize(horizontal: false, vertical: true)
+        .contentShape(Rectangle())
+        .onTapGesture { if opens { open?() } }
         .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(opens ? .isButton : [])
         .accessibilityLabel(quote.spoken)
+        .accessibilityHint(opens ? ChatReplyQuote.hint : "")
+        .accessibilityAction { if opens { open?() } }
         .accessibilityIdentifier("reply-quote")
     }
 }
@@ -258,6 +267,8 @@ struct ChatReplyBanner: View {
 /// Floats over the bottom of the list while you're scrolled up.
 struct ChatJumpButton: View {
     let newCount: Int
+    /// Who sent the newest unread bump, if any.
+    var bumper: String? = nil
     let action: () -> Void
 
     var body: some View {
@@ -265,7 +276,11 @@ struct ChatJumpButton: View {
             HStack(spacing: SQSpace.xs) {
                 Image(systemName: "arrow.down")
                     .accessibilityHidden(true)
-                Text(ChatJump.title(newCount: newCount))
+                if bumper != nil {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .accessibilityHidden(true)
+                }
+                Text(ChatJump.title(newCount: newCount, bumper: bumper))
                     .fixedSize(horizontal: false, vertical: true)
             }
             .font(SQType.label)
@@ -277,7 +292,7 @@ struct ChatJumpButton: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(ChatJump.label(newCount: newCount))
+        .accessibilityLabel(ChatJump.label(newCount: newCount, bumper: bumper))
         .accessibilityIdentifier("jump-to-latest")
     }
 }

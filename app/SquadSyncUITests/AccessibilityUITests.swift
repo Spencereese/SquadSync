@@ -2087,6 +2087,54 @@ final class AccessibilityUITests: XCTestCase {
         XCTAssertFalse(element("reply-banner", in: app).waitForExistence(timeout: 2), "A scroll that began on a bubble started a reply")
     }
 
+    /// A drag that starts ON a bubble and goes up or down must scroll the list, at any
+    /// text size. At large text the bubbles fill the list, so nearly every scroll starts
+    /// on one (PR54 0837350: the swipe drag stopped those scrolls).
+    private func assertVerticalDragOnABubbleScrolls(largeText: Bool, dx: CGFloat, file: StaticString = #filePath, line: UInt = #line) {
+        let app = launchChat("chatPolish", largeText: largeText)
+        XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15), file: file, line: line)
+        let list = app.scrollViews["message-list"]
+        XCTAssertTrue(list.waitForExistence(timeout: 5), file: file, line: line)
+        let bubbles = list.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat.bubble."))
+        var chosen: XCUIElement?
+        for index in 0..<min(bubbles.count, 12) {
+            let candidate = bubbles.element(boundBy: index)
+            if candidate.isHittable, list.frame.contains(CGPoint(x: candidate.frame.midX, y: candidate.frame.midY)) {
+                chosen = candidate
+                break
+            }
+        }
+        guard let bubble = chosen else {
+            XCTFail("No bubble on screen to drag from", file: file, line: line)
+            return
+        }
+        let identifier = bubble.identifier
+        let before = bubble.frame.minY
+        let start = bubble.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        // Finger down: the list shows older messages, so the bubble moves down.
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: dx, dy: 120)), withVelocity: .slow, thenHoldForDuration: 0.1)
+        let moved = app.descendants(matching: .any)[identifier]
+        XCTAssertTrue(moved.waitForExistence(timeout: 5), file: file, line: line)
+        XCTAssertGreaterThan(moved.frame.minY - before, 40, "The list didn't scroll from a drag that began on a bubble (largeText \(largeText), dx \(dx)): \(before) -> \(moved.frame.minY)", file: file, line: line)
+        XCTAssertFalse(element("reply-banner", in: app).exists, "A scroll started a reply", file: file, line: line)
+    }
+
+    func testVerticalDragStartingOnABubbleScrollsTheList() {
+        assertVerticalDragOnABubbleScrolls(largeText: false, dx: 0)
+    }
+
+    func testDiagonalDragStartingOnABubbleScrollsTheList() {
+        assertVerticalDragOnABubbleScrolls(largeText: false, dx: 24)
+    }
+
+    func testVerticalDragStartingOnABubbleScrollsTheListAtLargeText() {
+        assertVerticalDragOnABubbleScrolls(largeText: true, dx: 0)
+    }
+
+    func testDiagonalDragStartingOnABubbleScrollsTheListAtLargeText() {
+        assertVerticalDragOnABubbleScrolls(largeText: true, dx: 24)
+    }
+
     func testWithoutTheReplyColumnSwipeRightDoesNotReply() {
         let app = launchChat("chatNoReplies")
         XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))

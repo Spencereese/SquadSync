@@ -2096,26 +2096,34 @@ final class AccessibilityUITests: XCTestCase {
         let list = app.scrollViews["message-list"]
         XCTAssertTrue(list.waitForExistence(timeout: 5), file: file, line: line)
         let bubbles = list.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat.bubble."))
-        var chosen: XCUIElement?
-        for index in 0..<min(bubbles.count, 12) {
+        // Every bubble is in the tree (the list isn't lazy), so most of them are off
+        // screen. Take the ones whose frame really overlaps the list, and start the drag
+        // inside that overlap (at large text a bubble can be taller than the list, so
+        // its own centre may be off screen).
+        var visible: [(bubble: XCUIElement, point: CGPoint)] = []
+        // The list opens at the newest message, so look from the end.
+        for index in stride(from: bubbles.count - 1, through: max(0, bubbles.count - 40), by: -1) {
             let candidate = bubbles.element(boundBy: index)
-            if candidate.isHittable, list.frame.contains(CGPoint(x: candidate.frame.midX, y: candidate.frame.midY)) {
-                chosen = candidate
-                break
+            let overlap = candidate.frame.intersection(list.frame.insetBy(dx: 0, dy: 24))
+            if !overlap.isNull, overlap.height >= 40, overlap.width >= 24 {
+                visible.append((candidate, CGPoint(x: overlap.midX, y: overlap.midY)))
             }
         }
-        guard let bubble = chosen else {
-            XCTFail("No bubble on screen to drag from", file: file, line: line)
+        guard !visible.isEmpty else {
+            XCTFail("No bubble overlaps the list (list \(list.frame), \(bubbles.count) bubbles)", file: file, line: line)
             return
         }
+        let pick = visible[visible.count / 2]
+        let bubble = pick.bubble
         let identifier = bubble.identifier
         let before = bubble.frame.minY
-        let start = bubble.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let start = origin.withOffset(CGVector(dx: pick.point.x, dy: pick.point.y))
         // Finger down: the list shows older messages, so the bubble moves down.
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: dx, dy: 120)), withVelocity: .slow, thenHoldForDuration: 0.1)
         let moved = app.descendants(matching: .any)[identifier]
         XCTAssertTrue(moved.waitForExistence(timeout: 5), file: file, line: line)
-        XCTAssertGreaterThan(moved.frame.minY - before, 40, "The list didn't scroll from a drag that began on a bubble (largeText \(largeText), dx \(dx)): \(before) -> \(moved.frame.minY)", file: file, line: line)
+        XCTAssertGreaterThan(moved.frame.minY - before, 40, "The list didn't scroll from a drag that began on a bubble (largeText \(largeText), dx \(dx), from \(pick.point)): \(before) -> \(moved.frame.minY)", file: file, line: line)
         XCTAssertFalse(element("reply-banner", in: app).exists, "A scroll started a reply", file: file, line: line)
     }
 

@@ -951,14 +951,19 @@ struct ChatSwipeReplyBubble: ViewModifier {
         let offset = enabled ? controller.state.offset(for: id) : 0
         content
             .offset(x: offset)
+            // Only while pulled: an arrow 30 pt left of the bubble, even at opacity 0,
+            // widens the bubble's accessibility frame to the left (PR54 ed4a96d moved
+            // Riley's bubble 25 pt from his reaction chips in testMockInviteCanAdd…).
             .background(alignment: .leading) {
-                Image(systemName: "arrowshape.turn.up.left.fill")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(SQColor.accent)
-                    .opacity(ChatSwipeReply.progress(offset: offset))
-                    .scaleEffect(0.6 + 0.4 * ChatSwipeReply.progress(offset: offset))
-                    .offset(x: -30)
-                    .accessibilityHidden(true)
+                if offset > 0 {
+                    Image(systemName: "arrowshape.turn.up.left.fill")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(SQColor.accent)
+                        .opacity(ChatSwipeReply.progress(offset: offset))
+                        .scaleEffect(0.6 + 0.4 * ChatSwipeReply.progress(offset: offset))
+                        .offset(x: -30)
+                        .accessibilityHidden(true)
+                }
             }
             .background {
                 if enabled {

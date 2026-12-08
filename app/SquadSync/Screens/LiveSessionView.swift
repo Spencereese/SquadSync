@@ -5678,17 +5678,6 @@ struct LiveSessionView: View {
                     // An unsent placeholder has no menu at all.
                     .contextMenu { if !entry.isUnsent { messageMenu(entry.id, actions: actions) } }
                     .onTapGesture { if !entry.isUnsent { model.selectedMessage = entry.id } }
-                    // Swipe right to reply (ChatSwipeReply). The drag is a UIKit pan on the
-                    // list's scroll view that fails unless it's a clear rightward swipe
-                    // starting on this bubble, so scrolling is never competed with. Same
-                    // reply state as the long-press Reply.
-                    .modifier(ChatSwipeReplyBubble(
-                        controller: model.swipeReply,
-                        id: entry.id,
-                        enabled: actions.contains(.reply)
-                    ) {
-                        run(.reply, on: entry.id)
-                    })
                     .accessibilityElement(children: .ignore)
                     .accessibilityAddTraits(entry.isUnsent ? [] : .isButton)
                     .accessibilityLabel(ChatSpeech.bubble(bubble))
@@ -5706,6 +5695,18 @@ struct LiveSessionView: View {
                             Button(action.title) { run(action, on: entry.id) }
                         }
                     }
+                    // Swipe right to reply (ChatSwipeReply), after the accessibility modifiers
+                    // so the bubble's element frame is the bubble alone, not the pull arrow.
+                    // The drag is a UIKit pan on the list's scroll view that fails unless it's
+                    // a clear rightward swipe starting on this bubble, so scrolling is never
+                    // competed with. Same reply state as the long-press Reply.
+                    .modifier(ChatSwipeReplyBubble(
+                        controller: model.swipeReply,
+                        id: entry.id,
+                        enabled: actions.contains(.reply)
+                    ) {
+                        run(.reply, on: entry.id)
+                    })
                 // Each link is its own accessible button with the link trait, because
                 // VoiceOver can't reach links inside the bubble's single element.
                 if !links.isEmpty {

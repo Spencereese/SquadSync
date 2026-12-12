@@ -35,18 +35,33 @@ final class ChatComposerTimestampUITests: XCTestCase {
         element("chat.bubble.timestamp.\(token)", in: app)
     }
 
-    /// The composer's text field, as a text view or a text field, whichever the system exposes.
-    private func messageField(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+    /// The composer's field, looked up fresh every time. An empty vertical-axis
+    /// SwiftUI TextField is a text field to XCUITest; once it holds text it is a
+    /// text view (`SwiftUI.VerticalTextView`), so a reference kept across typing
+    /// stops matching ("Automation type mismatch"). Never keep the result across
+    /// typing or sending: call this again before each tap, type, or frame read.
+    private func composerField(_ app: XCUIApplication) -> XCUIElement {
         let view = app.textViews["Message"]
-        let field = app.textFields["Message"]
-        let deadline = Date().addingTimeInterval(15)
-        while Date() < deadline {
-            if view.exists { print("[composer] exposed as a text view"); return view }
-            if field.exists { print("[composer] exposed as a text field"); return field }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        if view.exists {
+            print("[composer] exposed as a text view")
+            return view
         }
-        XCTFail("The composer's Message field was not on screen", file: file, line: line)
-        return field
+        let field = app.textFields["Message"]
+        if field.exists {
+            print("[composer] exposed as a text field")
+            return field
+        }
+        return app.descendants(matching: .any).matching(identifier: "Message").firstMatch
+    }
+
+    /// Waits (up to 15 s) for the composer to be on screen, then returns a fresh lookup.
+    private func messageField(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let any = app.descendants(matching: .any).matching(identifier: "Message").firstMatch
+        guard any.waitForExistence(timeout: 15) else {
+            XCTFail("The composer's Message field was not on screen", file: file, line: line)
+            return any
+        }
+        return composerField(app)
     }
 
     private func tapBubble(_ element: XCUIElement, in app: XCUIApplication) {
@@ -128,48 +143,47 @@ final class ChatComposerTimestampUITests: XCTestCase {
 
     func testTheComposerGrowsWithTheDraftAndSendStaysAtTheBottom() {
         let app = launch("invite")
-        let field = messageField(in: app)
         let send = app.buttons["send-message"]
         XCTAssertTrue(send.waitForExistence(timeout: 5))
-        let emptyHeight = field.frame.height
-        field.tap()
-        field.typeText("one\ntwo\nthree\nfour")
-        let grown = field.frame.height
+        let emptyHeight = messageField(in: app).frame.height
+        composerField(app).tap()
+        composerField(app).typeText("one\ntwo\nthree\nfour")
+        let grownField = composerField(app).frame
+        let grown = grownField.height
         XCTAssertGreaterThan(grown, emptyHeight + 20, "Four lines did not grow the composer: \(emptyHeight) -> \(grown)")
-        XCTAssertLessThanOrEqual(abs(send.frame.maxY - field.frame.maxY), 14, "Send should sit at the bottom as the field grows: send \(send.frame), field \(field.frame)")
+        XCTAssertLessThanOrEqual(abs(send.frame.maxY - grownField.maxY), 14, "Send should sit at the bottom as the field grows: send \(send.frame), field \(grownField)")
         XCTAssertTrue(send.isHittable, "Send was pushed out of reach")
 
-        field.typeText("\nfive\nsix\nseven\neight")
-        let capped = field.frame.height
+        composerField(app).typeText("\nfive\nsix\nseven\neight")
+        let capped = composerField(app).frame.height
         XCTAssertLessThan(capped, app.windows.firstMatch.frame.height * 0.35, "A long draft grew the composer past a third of the screen: \(capped)")
         XCTAssertTrue(send.isHittable, "Send was pushed out of reach by a long draft")
     }
 
     func testSendingAMultiLineDraftShrinksTheComposerBack() {
         let app = launch("invite")
-        let field = messageField(in: app)
-        let emptyHeight = field.frame.height
-        field.tap()
-        field.typeText("first line\nsecond line")
-        XCTAssertGreaterThan(field.frame.height, emptyHeight + 10, "Two lines did not grow the composer")
+        let emptyHeight = messageField(in: app).frame.height
+        composerField(app).tap()
+        composerField(app).typeText("first line\nsecond line")
+        XCTAssertGreaterThan(composerField(app).frame.height, emptyHeight + 10, "Two lines did not grow the composer")
         app.buttons["send-message"].tap()
         let deadline = Date().addingTimeInterval(8)
-        while Date() < deadline, abs(messageField(in: app).frame.height - emptyHeight) > 2 {
+        while Date() < deadline, abs(composerField(app).frame.height - emptyHeight) > 2 {
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
-        XCTAssertEqual(messageField(in: app).frame.height, emptyHeight, accuracy: 2, "The composer stayed tall after sending")
+        XCTAssertEqual(composerField(app).frame.height, emptyHeight, accuracy: 2, "The composer stayed tall after sending")
     }
 
     func testTheComposerStaysCompactAtLargeText() {
         let app = launch("invite", largeText: true)
-        let field = messageField(in: app)
         let list = app.scrollViews["message-list"]
         XCTAssertTrue(list.waitForExistence(timeout: 5))
-        let emptyHeight = field.frame.height
+        let emptyHeight = messageField(in: app).frame.height
         let listBefore = list.frame.height
-        field.tap()
-        field.typeText("one\ntwo\nthree\nfour\nfive")
-        XCTAssertLessThan(field.frame.height, emptyHeight * 3.2, "At large text the composer should cap near two lines: \(emptyHeight) -> \(field.frame.height)")
+        composerField(app).tap()
+        composerField(app).typeText("one\ntwo\nthree\nfour\nfive")
+        let compact = composerField(app).frame.height
+        XCTAssertLessThan(compact, emptyHeight * 3.2, "At large text the composer should cap near two lines: \(emptyHeight) -> \(compact)")
         XCTAssertGreaterThan(list.frame.height, listBefore * 0.6, "A long draft squeezed the chat list at large text: \(listBefore) -> \(list.frame.height)")
         XCTAssertTrue(app.buttons["send-message"].isHittable, "Send was pushed out of reach at large text")
     }

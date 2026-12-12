@@ -2007,14 +2007,20 @@ final class AccessibilityUITests: XCTestCase {
     func testSendIsOffUntilThereIsSomethingToSend() {
         let app = launchChat("chatPolish")
         XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
-        let field = app.textFields["Message"]
+        // The composer is a vertical-axis field: an empty one is a text field to
+        // XCUITest, one holding text is a text view. Look it up fresh each time.
+        func composerField() -> XCUIElement {
+            let view = app.textViews["Message"]
+            if view.exists { return view }
+            return app.textFields["Message"]
+        }
         let send = app.buttons["send-message"]
         XCTAssertTrue(send.waitForExistence(timeout: 5))
         XCTAssertFalse(send.isEnabled, "Send is on with nothing typed")
-        field.tap()
-        field.typeText("   ")
+        composerField().tap()
+        composerField().typeText("   ")
         XCTAssertFalse(send.isEnabled, "Spaces alone turned Send on")
-        field.typeText("gg")
+        composerField().typeText("gg")
         XCTAssertTrue(waitUntil(timeout: 3) { send.isEnabled }, "Send didn't turn on")
         send.tap()
         let sent = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "You, gg, "))

@@ -179,8 +179,13 @@ final class ChatComposerTimestampUITests: XCTestCase {
         let list = app.scrollViews["message-list"]
         XCTAssertTrue(list.waitForExistence(timeout: 5))
         let emptyHeight = messageField(in: app).frame.height
-        let listBefore = list.frame.height
+        // Tap first and wait for the keyboard, so the list heights compared below are
+        // both measured with the keyboard up. Measuring the empty list before the tap
+        // compared a keyboard-down list (578 pt) with a keyboard-up one (305 pt), and
+        // the keyboard alone accounted for the drop.
         composerField(app).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "Tapping the composer did not bring up the keyboard")
+        let listBefore = list.frame.height
         composerField(app).typeText("one\ntwo\nthree\nfour\nfive")
         let compact = composerField(app).frame.height
         XCTAssertLessThan(compact, emptyHeight * 3.2, "At large text the composer should cap near two lines: \(emptyHeight) -> \(compact)")

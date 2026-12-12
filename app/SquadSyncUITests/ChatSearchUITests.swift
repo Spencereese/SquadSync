@@ -171,11 +171,19 @@ final class ChatSearchUITests: XCTestCase {
         XCTAssertTrue(members.isHittable, "Members was not hittable")
         XCTAssertLessThan(abs(members.frame.midY - title.frame.midY), title.frame.height, "Members dropped below the name")
         XCTAssertFalse(app.buttons["chat-search-open"].exists, "The header grew a search button")
-        // Same band the existing header contract checks: buttons on the title's row.
-        let rowButtons = app.buttons.allElementsBoundByIndex.filter {
-            $0.exists && $0.frame.height > 0 && $0.frame.maxY > title.frame.minY && $0.frame.minY < title.frame.maxY
+        // The header is just the name and Members. Same filter as
+        // testHeaderShowsOnlyTheGroupNameAndMembers: buttons from the title's row down
+        // to the pinned Game on, which sits above the chat, so a message bubble that
+        // scrolled up behind the header (still in the tree, inside the list) is not
+        // counted. Only hittable buttons count.
+        let card = element("game-on-card", in: app)
+        let pinned = card.exists ? card : app.buttons["game-on-button"]
+        XCTAssertTrue(pinned.waitForExistence(timeout: 5), "Nothing pinned above the chat")
+        let headerButtons = app.buttons.allElementsBoundByIndex.filter {
+            $0.exists && $0.frame.height > 0 && $0.isHittable
+                && $0.frame.maxY > title.frame.minY && $0.frame.maxY <= pinned.frame.minY
         }
-        XCTAssertEqual(Set(rowButtons.map(\.identifier)).subtracting(["squad-title"]), ["members"], "Unexpected buttons in the header row: \(rowButtons.map(\.identifier))")
+        XCTAssertEqual(Set(headerButtons.map(\.identifier)).subtracting(["squad-title"]), ["members"], "Unexpected buttons above the pinned Game on: \(headerButtons.map(\.identifier))")
         openFromMenu("composer-search", fallback: "Search messages", in: app)
         let field = app.textFields["chat-search-field"]
         XCTAssertTrue(field.waitForExistence(timeout: 5), "Search didn't open from the + menu")

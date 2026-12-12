@@ -187,3 +187,21 @@ struct ChatSafariView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
 }
+
+/// The quiet time and delivery line a tap on a text bubble reveals, under the
+/// bubble. One accessibility element of its own (static text, not a button), so the
+/// bubble keeps its own frame. Rules and words are in Model/ChatBubbleTimestamp.swift.
+struct ChatBubbleTimestampLine: View {
+    let id: UUID
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(SQType.micro.monospacedDigit())
+            .foregroundStyle(SQColor.subtle)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, SQSpace.xs)
+            .accessibilityLabel(ChatBubbleTimestamp.spoken(text))
+            .accessibilityIdentifier(ChatBubbleTimestamp.identifier(for: id))
+    }
+}

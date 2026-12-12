@@ -27,6 +27,7 @@
 		A10000000000000000000032 /* VoiceRoomService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000030 /* VoiceRoomService.swift */; };
 		A10000000000000000000033 /* VoiceRoomServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000031 /* VoiceRoomServiceTests.swift */; };
 		A10000000000000000000035 /* AccessibilityUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000034 /* AccessibilityUITests.swift */; };
+		A10000000000000000005514 /* ChatComposerTimestampUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000005504 /* ChatComposerTimestampUITests.swift */; };
 		A10000000000000000000040 /* ChatLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000050 /* ChatLog.swift */; };
 		A10000000000000000003423 /* ChatMediaService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000003422 /* ChatMediaService.swift */; };
 		A10000000000000000000041 /* Services.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000051 /* Services.swift */; };
@@ -61,12 +62,15 @@
 		A10000000000000000003421 /* ChatPhotos.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000003420 /* ChatPhotos.swift */; };
 		A10000000000000000003435 /* ChatUnsend.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000003434 /* ChatUnsend.swift */; };
 		A10000000000000000003433 /* ChatLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000003432 /* ChatLinks.swift */; };
+		A10000000000000000005512 /* ChatComposerGrowth.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000005502 /* ChatComposerGrowth.swift */; };
+		A10000000000000000005511 /* ChatBubbleTimestamp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000005501 /* ChatBubbleTimestamp.swift */; };
 		A10000000000000000003431 /* ChatTyping.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000003430 /* ChatTyping.swift */; };
 		A1000000000000000000008B /* ChatRows.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007B /* ChatRows.swift */; };
 		A1000000000000000000008C /* ChatThreadTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007C /* ChatThreadTests.swift */; };
 		A10000000000000000003429 /* ChatPhotoEncoderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000003428 /* ChatPhotoEncoderTests.swift */; };
 		A10000000000000000003427 /* ChatPhotoTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000003426 /* ChatPhotoTests.swift */; };
 		A10000000000000000003439 /* ChatPolishTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000003438 /* ChatPolishTests.swift */; };
+		A10000000000000000005513 /* ChatComposerTimestampTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000005503 /* ChatComposerTimestampTests.swift */; };
 		A1000000000000000000008D /* ChatModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000007D /* ChatModelTests.swift */; };
 		A10000000000000000000974 /* WhosIn.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000970 /* WhosIn.swift */; };
 		A10000000000000000000975 /* CheckInService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000971 /* CheckInService.swift */; };
@@ -138,6 +142,7 @@
 		A10000000000000000000030 /* VoiceRoomService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceRoomService.swift; sourceTree = "<group>"; };
 		A10000000000000000000031 /* VoiceRoomServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceRoomServiceTests.swift; sourceTree = "<group>"; };
 		A10000000000000000000034 /* AccessibilityUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessibilityUITests.swift; sourceTree = "<group>"; };
+		A10000000000000000005504 /* ChatComposerTimestampUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatComposerTimestampUITests.swift; sourceTree = "<group>"; };
 		A10000000000000000000050 /* ChatLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatLog.swift; sourceTree = "<group>"; };
 		A10000000000000000003422 /* ChatMediaService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMediaService.swift; sourceTree = "<group>"; };
 		A10000000000000000000051 /* Services.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services.swift; sourceTree = "<group>"; };
@@ -174,12 +179,15 @@
 		A10000000000000000003420 /* ChatPhotos.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatPhotos.swift; sourceTree = "<group>"; };
 		A10000000000000000003434 /* ChatUnsend.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatUnsend.swift; sourceTree = "<group>"; };
 		A10000000000000000003432 /* ChatLinks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatLinks.swift; sourceTree = "<group>"; };
+		A10000000000000000005502 /* ChatComposerGrowth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatComposerGrowth.swift; sourceTree = "<group>"; };
+		A10000000000000000005501 /* ChatBubbleTimestamp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatBubbleTimestamp.swift; sourceTree = "<group>"; };
 		A10000000000000000003430 /* ChatTyping.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTyping.swift; sourceTree = "<group>"; };
 		A1000000000000000000007B /* ChatRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatRows.swift; sourceTree = "<group>"; };
 		A1000000000000000000007C /* ChatThreadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatThreadTests.swift; sourceTree = "<group>"; };
 		A10000000000000000003428 /* ChatPhotoEncoderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatPhotoEncoderTests.swift; sourceTree = "<group>"; };
 		A10000000000000000003426 /* ChatPhotoTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatPhotoTests.swift; sourceTree = "<group>"; };
 		A10000000000000000003438 /* ChatPolishTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatPolishTests.swift; sourceTree = "<group>"; };
+		A10000000000000000005503 /* ChatComposerTimestampTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatComposerTimestampTests.swift; sourceTree = "<group>"; };
 		A1000000000000000000007D /* ChatModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatModelTests.swift; sourceTree = "<group>"; };
 		A10000000000000000000930 /* SquadSync.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SquadSync.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000931 /* SquadSyncTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SquadSyncTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -286,6 +294,8 @@
 				A10000000000000000003420 /* ChatPhotos.swift */,
 				A10000000000000000003434 /* ChatUnsend.swift */,
 				A10000000000000000003432 /* ChatLinks.swift */,
+				A10000000000000000005502 /* ChatComposerGrowth.swift */,
+				A10000000000000000005501 /* ChatBubbleTimestamp.swift */,
 				A10000000000000000003430 /* ChatTyping.swift */,
 			);
 			path = Model;
@@ -352,6 +362,7 @@
 				A10000000000000000003428 /* ChatPhotoEncoderTests.swift */,
 				A10000000000000000003426 /* ChatPhotoTests.swift */,
 				A10000000000000000003438 /* ChatPolishTests.swift */,
+				A10000000000000000005503 /* ChatComposerTimestampTests.swift */,
 			);
 			path = SquadSyncTests;
 			sourceTree = "<group>";
@@ -360,6 +371,7 @@
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000034 /* AccessibilityUITests.swift */,
+				A10000000000000000005504 /* ChatComposerTimestampUITests.swift */,
 			);
 			path = SquadSyncUITests;
 			sourceTree = "<group>";
@@ -589,6 +601,8 @@
 				A10000000000000000003421 /* ChatPhotos.swift in Sources */,
 				A10000000000000000003435 /* ChatUnsend.swift in Sources */,
 				A10000000000000000003433 /* ChatLinks.swift in Sources */,
+				A10000000000000000005512 /* ChatComposerGrowth.swift in Sources */,
+				A10000000000000000005511 /* ChatBubbleTimestamp.swift in Sources */,
 				A10000000000000000003431 /* ChatTyping.swift in Sources */,
 				A10000000000000000000085 /* SquadHomeHeader.swift in Sources */,
 				A10000000000000000000088 /* SpotCardViews.swift in Sources */,
@@ -624,6 +638,7 @@
 				A10000000000000000003429 /* ChatPhotoEncoderTests.swift in Sources */,
 				A10000000000000000003427 /* ChatPhotoTests.swift in Sources */,
 				A10000000000000000003439 /* ChatPolishTests.swift in Sources */,
+				A10000000000000000005513 /* ChatComposerTimestampTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -632,6 +647,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000035 /* AccessibilityUITests.swift in Sources */,
+				A10000000000000000005514 /* ChatComposerTimestampUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

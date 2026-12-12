@@ -5065,6 +5065,13 @@ struct LiveSessionView: View {
                     .textFieldStyle(.roundedBorder)
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .frame(minHeight: ChatComposerGrowth.minimumRowHeight)
+                    // A vertical-axis field is found by its placeholder ("Message",
+                    // or "Add a caption" with photos in the tray) only while it is
+                    // empty; once it holds text the placeholder is gone from the
+                    // accessibility tree. Keep the same name as the identifier and
+                    // label so UI tests and VoiceOver find it either way.
+                    .accessibilityIdentifier(model.photoDrafts.isEmpty ? "Message" : ChatPhotoCopy.captionPlaceholder)
+                    .accessibilityLabel(model.photoDrafts.isEmpty ? "Message" : ChatPhotoCopy.captionPlaceholder)
                     .focused($composerFocused)
                 Button("Send") {
                     SQHaptics.play(.tap)

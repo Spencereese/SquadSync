@@ -4248,15 +4248,8 @@ struct LiveSessionView: View {
         GroupHomeHeader(
             squad: model.squad,
             linkNote: model.squad == nil ? nil : liveNotice,
-            onMembers: { showMembers = true },
-            onSearch: searchAction
+            onMembers: { showMembers = true }
         )
-    }
-
-    /// The header's search button: only once there's a group (and so a chat) to search.
-    private var searchAction: (() -> Void)? {
-        guard model.squad != nil else { return nil }
-        return { chatTools = .search }
     }
 
     private var showsRoster: Bool {

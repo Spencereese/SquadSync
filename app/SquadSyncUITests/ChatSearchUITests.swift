@@ -42,14 +42,6 @@ final class ChatSearchUITests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat.bubble.\(messageUUID).")).firstMatch
     }
 
-    /// Opens search from the header's magnifier (default sizes).
-    private func openSearchFromHeader(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        let open = app.buttons["chat-search-open"]
-        XCTAssertTrue(open.waitForExistence(timeout: 15), "The header's search button was missing", file: file, line: line)
-        XCTAssertTrue(open.isHittable, "The header's search button was not hittable, frame \(open.frame)", file: file, line: line)
-        open.tap()
-    }
-
     /// Opens a tab from the composer's + menu (every size, including AX5).
     private func openFromMenu(_ item: String, fallback: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         let plus = app.buttons["composer-plus"]
@@ -74,7 +66,7 @@ final class ChatSearchUITests: XCTestCase {
     func testSearchOpensEmptyAndSaysWhatItDoes() {
         let app = launchChat()
         XCTAssertTrue(element("message-row-" + Seed.reply, in: app).waitForExistence(timeout: 15), "The seeded thread didn't load")
-        openSearchFromHeader(app)
+        openFromMenu("composer-search", fallback: "Search messages", in: app)
         let field = app.textFields["chat-search-field"]
         XCTAssertTrue(field.waitForExistence(timeout: 5), "The search field didn't open")
         XCTAssertTrue(element("chat-search-idle", in: app).waitForExistence(timeout: 5), "No prompt before typing")
@@ -85,7 +77,7 @@ final class ChatSearchUITests: XCTestCase {
     func testSearchByWordShowsCountSenderTimeAndSnippet() {
         let app = launchChat()
         XCTAssertTrue(element("message-row-" + Seed.reply, in: app).waitForExistence(timeout: 15))
-        openSearchFromHeader(app)
+        openFromMenu("composer-search", fallback: "Search messages", in: app)
         let field = app.textFields["chat-search-field"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.typeText("  WHO'S on  ")
@@ -100,7 +92,7 @@ final class ChatSearchUITests: XCTestCase {
     func testSearchBySenderNameFindsTheirMessages() {
         let app = launchChat()
         XCTAssertTrue(element("message-row-" + Seed.reply, in: app).waitForExistence(timeout: 15))
-        openSearchFromHeader(app)
+        openFromMenu("composer-search", fallback: "Search messages", in: app)
         let field = app.textFields["chat-search-field"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.typeText("jordan")
@@ -113,7 +105,7 @@ final class ChatSearchUITests: XCTestCase {
     func testNoMatchesSaysSoAndClearGoesBack() {
         let app = launchChat()
         XCTAssertTrue(element("message-row-" + Seed.reply, in: app).waitForExistence(timeout: 15))
-        openSearchFromHeader(app)
+        openFromMenu("composer-search", fallback: "Search messages", in: app)
         let field = app.textFields["chat-search-field"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.typeText("zzqqxx")
@@ -131,7 +123,7 @@ final class ChatSearchUITests: XCTestCase {
     func testTappingAResultClosesSearchAndJumpsToAndHighlightsTheMessage() {
         let app = launchChat()
         XCTAssertTrue(element("message-row-" + Seed.reply, in: app).waitForExistence(timeout: 15))
-        openSearchFromHeader(app)
+        openFromMenu("composer-search", fallback: "Search messages", in: app)
         let field = app.textFields["chat-search-field"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         // The oldest message in the thread, a screen or more above the latest one.
@@ -170,16 +162,27 @@ final class ChatSearchUITests: XCTestCase {
         XCTAssertTrue(field.waitForNonExistence(timeout: 5))
     }
 
-    func testHeaderKeepsMembersHittableWithTheSearchButtonAtDefaultSize() {
+    func testHeaderStaysUnclutteredAtDefaultSizeAndSearchOpensFromThePlusMenu() {
         let app = launchChat()
         XCTAssertTrue(element("message-row-" + Seed.reply, in: app).waitForExistence(timeout: 15))
-        let search = app.buttons["chat-search-open"]
         let members = app.buttons["members"]
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
-        XCTAssertTrue(members.isHittable, "Members was covered by the search button")
-        XCTAssertLessThanOrEqual(search.frame.maxX, members.frame.minX + 1, "Search overlaps Members: \(search.frame) \(members.frame)")
-        XCTAssertLessThan(abs(search.frame.midY - members.frame.midY), 4, "Search is on another row than Members")
-        XCTAssertEqual(search.label, "Search messages")
+        let title = element("squad-title", in: app)
+        XCTAssertTrue(members.waitForExistence(timeout: 5))
+        XCTAssertTrue(members.isHittable, "Members was not hittable")
+        XCTAssertLessThan(abs(members.frame.midY - title.frame.midY), title.frame.height, "Members dropped below the name")
+        XCTAssertFalse(app.buttons["chat-search-open"].exists, "The header grew a search button")
+        // Same band the existing header contract checks: buttons on the title's row.
+        let rowButtons = app.buttons.allElementsBoundByIndex.filter {
+            $0.exists && $0.frame.height > 0 && $0.frame.maxY > title.frame.minY && $0.frame.minY < title.frame.maxY
+        }
+        XCTAssertEqual(Set(rowButtons.map(\.identifier)).subtracting(["squad-title"]), ["members"], "Unexpected buttons in the header row: \(rowButtons.map(\.identifier))")
+        openFromMenu("composer-search", fallback: "Search messages", in: app)
+        let field = app.textFields["chat-search-field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "Search didn't open from the + menu")
+        field.typeText("tonight")
+        XCTAssertTrue(result(Seed.question, in: app).waitForExistence(timeout: 5), "No result for the question")
+        app.buttons["chat-tools-close"].tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
     }
 
     // MARK: Shared photos

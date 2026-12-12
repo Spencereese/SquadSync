@@ -72,19 +72,29 @@ struct ChatMediaGalleryView: View {
         }
     }
 
+    /// The tile's layout box is the grid column's square. The photo is laid out
+    /// inside a GeometryReader, which takes exactly the size it's offered and never
+    /// passes its content's size up, so a wide photo can't widen the tile's layout
+    /// or accessibility frame (a 16:9 photo scaled to fill a square is 1.78x wide,
+    /// which pushed the last row's tile off the left edge at large text).
     private func cell(_ item: ChatGalleryItem, now: Date, clock: ChatClock) -> some View {
         Color.clear
             .aspectRatio(1, contentMode: .fit)
             .overlay {
-                ChatPhotoThumb(
-                    path: item.path,
-                    pixels: 400,
-                    load: load,
-                    report: { _ in },
-                    onOpen: { open(item) }
-                )
+                GeometryReader { proxy in
+                    ChatPhotoThumb(
+                        path: item.path,
+                        pixels: 400,
+                        load: load,
+                        report: { _ in },
+                        onOpen: { open(item) }
+                    )
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .clipped()
+                }
             }
             .clipped()
+            .contentShape(Rectangle())
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(ChatMediaGallery.spoken(item, now: now, clock: clock))
             .accessibilityHint(ChatSearchCopy.photoHint)

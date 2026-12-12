@@ -632,6 +632,10 @@ final class AccessibilityUITests: XCTestCase {
         XCTAssertTrue(thread.waitForExistence(timeout: 25), "The tap did not open the thread")
         let close = app.buttons["side-thread-close"]
         XCTAssertEqual(close.label, "Close", "A push skips the list, so it says Close")
+        // The thread slides up over the chat for 0.25 s and its elements exist from the first frame.
+        // This tap lands the moment the panel appears, so a frame read mid-slide sends it to where
+        // Close was and not where it is. Wait for Close to stop moving; the asserts below are unchanged.
+        XCTAssertTrue(waitUntilStill(close, timeout: 5), "Close never settled after the thread slid in")
         close.tap()
         XCTAssertTrue(waitUntil(timeout: 5) { !thread.exists })
         XCTAssertFalse(panel.exists, "The list was left under the chat")
@@ -2007,14 +2011,20 @@ final class AccessibilityUITests: XCTestCase {
     func testSendIsOffUntilThereIsSomethingToSend() {
         let app = launchChat("chatPolish")
         XCTAssertTrue(element(Polish.reply, in: app).waitForExistence(timeout: 15))
-        let field = app.textFields["Message"]
+        // The composer is a vertical-axis field: an empty one is a text field to
+        // XCUITest, one holding text is a text view. Look it up fresh each time.
+        func composerField() -> XCUIElement {
+            let view = app.textViews["Message"]
+            if view.exists { return view }
+            return app.textFields["Message"]
+        }
         let send = app.buttons["send-message"]
         XCTAssertTrue(send.waitForExistence(timeout: 5))
         XCTAssertFalse(send.isEnabled, "Send is on with nothing typed")
-        field.tap()
-        field.typeText("   ")
+        composerField().tap()
+        composerField().typeText("   ")
         XCTAssertFalse(send.isEnabled, "Spaces alone turned Send on")
-        field.typeText("gg")
+        composerField().typeText("gg")
         XCTAssertTrue(waitUntil(timeout: 3) { send.isEnabled }, "Send didn't turn on")
         send.tap()
         let sent = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "You, gg, "))
@@ -2981,6 +2991,20 @@ final class AccessibilityUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         }
         return true
+    }
+
+    /// True once the element exists, is hittable, and its frame is the same on three reads in a row
+    /// (about 0.4 s). For a tap that arrives while a 0.25 s slide-in transition may still be running.
+    private func waitUntilStill(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
+        var last: CGRect?
+        var steady = 0
+        return waitUntil(timeout: timeout) {
+            guard element.exists, element.isHittable else { last = nil; steady = 0; return false }
+            let now = element.frame
+            steady = (now == last) ? steady + 1 : 0
+            last = now
+            return steady >= 2
+        }
     }
 
     // MARK: Hit sizes

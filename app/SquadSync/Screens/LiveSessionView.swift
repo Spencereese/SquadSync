@@ -3885,6 +3885,8 @@ struct LiveSessionView: View {
     @State private var afterPanel: PanelFollowUp?
     /// A play session whose Cancel was tapped in the chat, waiting on the confirm.
     @State private var playCancelTarget: PlaySession?
+    /// The message whose time and delivery line is showing (tap a bubble to reveal, tap again to hide).
+    @State private var revealedTimestamp: UUID?
     @ScaledMetric(relativeTo: .body) private var composerLine: CGFloat = 22
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -4542,6 +4544,9 @@ struct LiveSessionView: View {
             .onChange(of: model.reacting) { _, on in
                 if on { model.scrollHold.expanded() }
             }
+            .onChange(of: revealedTimestamp) { _, id in
+                if id != nil { model.scrollHold.expanded() }
+            }
             .onChange(of: model.log.ordered.last?.id) { _, id in
                 guard let id else { return }
                 // A pushed message is being opened: it wins over following the newest,
@@ -5063,7 +5068,10 @@ struct LiveSessionView: View {
             if !model.photoDrafts.isEmpty || model.photoPreparing {
                 ChatPhotoTray(photos: model.photoDrafts, preparing: model.photoPreparing) { model.removePhotoDraft($0) }
             }
-            HStack(alignment: .center) {
+            // Bottom-aligned so + / photo / Send stay beside the last line as the
+            // field grows. The field grows to ChatComposerGrowth.maxLines and then
+            // scrolls inside itself; at accessibility sizes it stays at two lines.
+            HStack(alignment: .bottom) {
                 composerPlus
                 // Only when the server has photos (0035's column and 0034's bucket).
                 if model.chatCaps.photos {
@@ -5071,10 +5079,20 @@ struct LiveSessionView: View {
                 }
                 TextField(
                     model.photoDrafts.isEmpty ? "Message" : ChatPhotoCopy.captionPlaceholder,
-                    text: Binding(get: { model.draft }, set: { model.draft = $0; model.draftEdited() })
+                    text: Binding(get: { model.draft }, set: { model.draft = $0; model.draftEdited() }),
+                    axis: .vertical
                 )
+                    .lineLimit(1...ChatComposerGrowth.maxLines(accessibilitySize: typeSize.isAccessibilitySize))
                     .textFieldStyle(.roundedBorder)
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .frame(minHeight: ChatComposerGrowth.minimumRowHeight)
+                    // A vertical-axis field is found by its placeholder ("Message",
+                    // or "Add a caption" with photos in the tray) only while it is
+                    // empty; once it holds text the placeholder is gone from the
+                    // accessibility tree. Keep the same name as the identifier and
+                    // label so UI tests and VoiceOver find it either way.
+                    .accessibilityIdentifier(model.photoDrafts.isEmpty ? "Message" : ChatPhotoCopy.captionPlaceholder)
+                    .accessibilityLabel(model.photoDrafts.isEmpty ? "Message" : ChatPhotoCopy.captionPlaceholder)
                     .focused($composerFocused)
                 Button("Send") {
                     SQHaptics.play(.tap)
@@ -5090,15 +5108,16 @@ struct LiveSessionView: View {
                 // composer ~3 lines of huge text and left the chat under 40% of the
                 // screen. VoiceOver still reads "Send" and the field.
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .frame(minHeight: ChatComposerGrowth.minimumRowHeight)
                 .accessibilityIdentifier("send-message")
             }
-            .frame(maxHeight: composerLine * 3)
+            .frame(maxHeight: ChatComposerGrowth.heightCap(lineHeight: composerLine, accessibilitySize: typeSize.isAccessibilitySize))
             // A max-height frame is flexible, so the stack hands it all of its cap:
             // at AX5 that's ~200 pt of empty composer around a ~45 pt row, which left
-            // the chat under 40% of the screen (testHeaderIsOneRowAtLargeText). At
-            // accessibility sizes the row takes only the height it needs (still
-            // capped); default sizes keep their current look.
-            .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
+            // the chat under 40% of the screen (testHeaderIsOneRowAtLargeText). The
+            // row takes only the height it needs (still capped) at every size, so an
+            // empty composer is one compact line and a long draft grows it, up to the cap.
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -5719,7 +5738,10 @@ struct LiveSessionView: View {
                     // row-wide menu host wraps the bubble's accessibility element.
                     // An unsent placeholder has no menu at all.
                     .contextMenu { if !entry.isUnsent { messageMenu(entry.id, actions: actions) } }
-                    .onTapGesture { if !entry.isUnsent { model.selectedMessage = entry.id } }
+                    .onTapGesture {
+                        if !entry.isUnsent { model.selectedMessage = entry.id }
+                        toggleTimestamp(entry)
+                    }
                     .accessibilityElement(children: .ignore)
                     .accessibilityAddTraits(entry.isUnsent ? [] : .isButton)
                     .accessibilityLabel(ChatSpeech.bubble(bubble))
@@ -5730,7 +5752,10 @@ struct LiveSessionView: View {
                     .accessibilityIdentifier(ChatSeed.bubbleIdentifier(for: entry.id, startsGroup: bubble.startsGroup))
                     .accessibilityAction {
                         if entry.isUnsent { return }
-                        if entry.kind == .photo { model.openPhoto(entry.id, index: 0) } else { model.selectedMessage = entry.id }
+                        if entry.kind == .photo { model.openPhoto(entry.id, index: 0) } else {
+                            model.selectedMessage = entry.id
+                            toggleTimestamp(entry)
+                        }
                     }
                     .accessibilityActions {
                         ForEach(actions, id: \.title) { action in
@@ -5758,6 +5783,15 @@ struct LiveSessionView: View {
                         }
                     }
                     .padding(.top, 2)
+                }
+                // Tap a text bubble to show when it was sent (and how it went, on yours).
+                // A sibling under the bubble, so the bubble's own frame stays the bubble.
+                if revealedTimestamp == entry.id, ChatBubbleTimestamp.isRevealable(kind: entry.kind, unsent: entry.isUnsent) {
+                    ChatBubbleTimestampLine(
+                        id: entry.id,
+                        text: ChatBubbleTimestamp.label(sentAt: entry.sentAt, delivery: entry.delivery, mine: bubble.mine, now: Date(), clock: .current)
+                    )
+                    .transition(MotionPolicy.current(systemReduceMotion: systemReduceMotion).appearTransition)
                 }
                 if !chipsForRow.isEmpty {
                     ChipFlow(spacing: SQSpace.xs, alignment: edge) {
@@ -5845,11 +5879,20 @@ struct LiveSessionView: View {
                 }
                 .onTapGesture {
                     model.selectedMessage = entry.id
+                    toggleTimestamp(entry)
                 }
                 .accessibilityHidden(true)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(ChatSeed.rowIdentifier(for: entry.id))
+    }
+
+    /// Tap a text bubble: its time line shows; tap it again and it hides; tap another and it moves.
+    private func toggleTimestamp(_ entry: ChatEntry) {
+        guard ChatBubbleTimestamp.isRevealable(kind: entry.kind, unsent: entry.isUnsent) else { return }
+        withMotion(.current(systemReduceMotion: systemReduceMotion), .appear) {
+            revealedTimestamp = ChatBubbleTimestamp.toggled(current: revealedTimestamp, tapped: entry.id)
+        }
     }
 
     @ViewBuilder

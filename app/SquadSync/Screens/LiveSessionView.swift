@@ -3892,6 +3892,10 @@ struct LiveSessionView: View {
     @FocusState private var composerFocused: Bool
     /// The photo picker's selection, handed to the model and cleared at once.
     @State private var pickedPhotos: [PhotosPickerItem] = []
+    /// The search and photos sheet, when open, on the tab it opened on.
+    @State private var chatTools: ChatToolsTab?
+    /// The message a tapped search result asked for, opened once the sheet is gone.
+    @State private var jumpAfterTools: UUID?
 
     init(config: BackendConfig = .fromBundle(), backend: BackendMode = .live, scenario: LaunchScenario = .seated) {
         _model = State(initialValue: LiveSessionModel(config: config, backend: backend, scenario: scenario))
@@ -3964,6 +3968,16 @@ struct LiveSessionView: View {
         .sheet(isPresented: Binding(get: { model.playSheetOpen }, set: { model.playSheetOpen = $0 })) {
             PlaySessionsSheet(model: model)
                 .adoptingLaunchDynamicType()
+        }
+        .sheet(item: $chatTools, onDismiss: openToolsJump) { tab in
+            ChatToolsSheet(
+                initial: tab,
+                entries: model.log.ordered,
+                name: { model.senderName($0) },
+                load: { path in try await model.photoData(path) },
+                onJump: { jumpAfterTools = $0 }
+            )
+            .adoptingLaunchDynamicType()
         }
         .fullScreenCover(item: Binding(get: { model.photoViewer }, set: { model.photoViewer = $0 })) { target in
             ChatPhotoViewer(
@@ -4079,6 +4093,13 @@ struct LiveSessionView: View {
     private enum PanelFollowUp {
         case signOut
         case voice
+    }
+
+    /// The search sheet closed on a result: scroll the chat to that message and outline it.
+    private func openToolsJump() {
+        guard let id = jumpAfterTools else { return }
+        jumpAfterTools = nil
+        model.requestOpen(messageId: id)
     }
 
     /// The Members panel closed: open what it asked for.
@@ -4227,8 +4248,15 @@ struct LiveSessionView: View {
         GroupHomeHeader(
             squad: model.squad,
             linkNote: model.squad == nil ? nil : liveNotice,
-            onMembers: { showMembers = true }
+            onMembers: { showMembers = true },
+            onSearch: searchAction
         )
+    }
+
+    /// The header's search button: only once there's a group (and so a chat) to search.
+    private var searchAction: (() -> Void)? {
+        guard model.squad != nil else { return nil }
+        return { chatTools = .search }
     }
 
     private var showsRoster: Bool {
@@ -5137,7 +5165,8 @@ struct LiveSessionView: View {
             .contentShape(Rectangle())
     }
 
-    /// The + menu: Game on (`/spots` does the same), schedule a session, side threads.
+    /// The + menu: Game on (`/spots` does the same), schedule a session, side threads,
+    /// search messages, shared photos.
     private var composerPlus: some View {
         Menu {
             Button {
@@ -5161,6 +5190,20 @@ struct LiveSessionView: View {
                 Label(SideThreadCopy.listTitle, systemImage: "bubble.left.and.bubble.right")
             }
             .accessibilityIdentifier("composer-side-threads")
+            Button {
+                SQHaptics.play(.tap)
+                chatTools = .search
+            } label: {
+                Label(ChatSearchCopy.menuSearch, systemImage: "magnifyingglass")
+            }
+            .accessibilityIdentifier("composer-search")
+            Button {
+                SQHaptics.play(.tap)
+                chatTools = .photos
+            } label: {
+                Label(ChatSearchCopy.menuPhotos, systemImage: "photo.on.rectangle")
+            }
+            .accessibilityIdentifier("composer-shared-photos")
         } label: {
             Image(systemName: "plus.circle.fill")
                 .font(.title2.weight(.semibold))
@@ -5170,7 +5213,7 @@ struct LiveSessionView: View {
                 .contentShape(Rectangle())
         }
         .accessibilityLabel("More")
-        .accessibilityHint("Game on, schedule a session, or side threads")
+        .accessibilityHint("Game on, schedule a session, side threads, search, or shared photos")
         .accessibilityIdentifier("composer-plus")
     }
 

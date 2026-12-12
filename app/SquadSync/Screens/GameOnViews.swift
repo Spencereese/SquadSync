@@ -11,6 +11,9 @@ struct GroupHomeHeader: View {
     let squad: SquadRecord?
     let linkNote: String?
     let onMembers: () -> Void
+    /// Opens message search. Nil hides the button. Large text drops it too (the header
+    /// stays one row); search is in the composer's + menu at every size.
+    var onSearch: (() -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -55,6 +58,24 @@ struct GroupHomeHeader: View {
             .accessibilityAddTraits(.isHeader)
             .accessibilityAction { onMembers() }
             .accessibilityIdentifier(squad == nil ? "squad-header-empty" : "squad-title")
+
+            if let onSearch, !large {
+                Button {
+                    SQHaptics.play(.tap)
+                    onSearch()
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(SQColor.ink)
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(ChatSearchCopy.menuSearch)
+                .accessibilityHint(ChatSearchCopy.searchHint)
+                .accessibilityIdentifier("chat-search-open")
+            }
 
             // Exactly one button: the label is drawn from a hidden symbol and a Text,
             // and the Button itself carries the label and identifier. No

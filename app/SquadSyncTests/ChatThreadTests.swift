@@ -144,6 +144,22 @@ final class ChatThreadTests: XCTestCase {
         XCTAssertNil(ChatUnreadMarker.firstUnread(in: ChatLog(), viewerId: me), "No cursor means no divider, not everything unread")
     }
 
+    /// The divider is settled on the chat's first load. Messages that arrive
+    /// later, including after a trip to the background, do not create a new one
+    /// until the squad reloads.
+    func testLaterMessagesDoNotResettleTheUnreadDivider() {
+        var log = ChatLog()
+        log.ingest([entry(1, riley, at: -300), entry(2, me, at: -200)])
+        log.markRead(at: now.addingTimeInterval(-150))
+        var marker = ChatUnreadMarker()
+        marker.settle(log: log, viewerId: me)
+        XCTAssertNil(marker.anchor, "Nothing was unread on the first load")
+        log.ingest([entry(3, alex, at: -10)])
+        marker.settle(log: log, viewerId: me)
+        XCTAssertNil(marker.anchor, "A later unread message must not reopen the divider")
+        XCTAssertEqual(log.unreadCount(viewerId: me), 1)
+    }
+
     func testDeliveryCaptionsOnlyOnYourMessages() {
         let entries = [
             entry(1, me, at: -500),

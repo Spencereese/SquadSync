@@ -112,6 +112,30 @@ final class LiveTwoSim: XCTestCase {
         return container.buttons["reaction-chip-\(tapback)"]
     }
 
+    /// Long-press the bubble, then pick Thumbs up from the context menu.
+    /// A tap only reveals the timestamp; reactions live on the long-press menu.
+    @discardableResult
+    func reactThumbsUp(_ app: XCUIApplication, on bubble: XCUIElement) -> Bool {
+        guard scrollChat(to: bubble, in: app) else { return false }
+        if app.keyboards.firstMatch.exists { app.keyboards.buttons["Return"].firstMatch.tap() }
+        if bubble.isHittable {
+            bubble.press(forDuration: 1.2)
+        } else {
+            bubble.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 1.2)
+        }
+        var thumbs = app.buttons["Thumbs up"]
+        if !thumbs.waitForExistence(timeout: 5) {
+            thumbs = app.buttons["tapback-hand.thumbsup.fill"]
+        }
+        guard thumbs.waitForExistence(timeout: 3) else {
+            note("long-press had no Thumbs up")
+            shot("react-no-menu")
+            return false
+        }
+        thumbs.tap()
+        return true
+    }
+
     func scrollChat(to e: XCUIElement, in app: XCUIApplication, swipes: Int = 12) -> Bool {
         if e.exists && e.isHittable { return true }
         for _ in 0..<swipes {
@@ -313,8 +337,8 @@ final class LiveTwoSim: XCTestCase {
         return ok
     }
 
-    func spotState(_ app: XCUIApplication) -> String {
-        let ids = ["spot-card","spot-title","spot-join","spot-ready","spot-lock","spot-cancel","spot-end","spot-countdown","active-call-bar","active-call-join","active-call-leave","active-call-lock"]
+    func gameOnState(_ app: XCUIApplication) -> String {
+        let ids = ["game-on-button", "game-on-card", "game-on-summary", "game-on-join", "game-on-ready", "game-on-end", "game-on-leave", "game-on-start", "game-on-other-field"]
         return ids.map { id in
             let e = el(app, id)
             if !e.exists { return "\(id)=no" }
@@ -322,47 +346,51 @@ final class LiveTwoSim: XCTestCase {
         }.joined(separator: " | ")
     }
 
-    /// + menu, Call spots, then the sheet: waits for the sheet's game field, types this
-    /// run's game, taps the sheet's own button (spot-sheet-call, not the menu item of
-    /// the same name), waits for the sheet to go and the call to show. Fails the test
-    /// with the reason when any step doesn't happen.
+    /// Game on button (or the + menu), then the sheet: type this run's game, Start,
+    /// wait for the sheet to go and the card to show.
     @discardableResult
-    func callSpots(_ app: XCUIApplication) -> Bool {
+    func startGameOn(_ app: XCUIApplication) -> Bool {
         if panelOpen(app) { closePanel(app) }
         if app.keyboards.firstMatch.exists { app.keyboards.buttons["Return"].firstMatch.tap() }
-        let game = app.textFields["spot-sheet-game"]
-        for attempt in 1...3 where !game.exists {
-            let plus = app.buttons["composer-plus"]
-            guard plus.waitForExistence(timeout: 8) else { break }
-            plus.tap()
-            // The menu item by id; some systems drop ids on menu items, so then by label.
-            var item = app.buttons["composer-call-spots"]
-            if !item.waitForExistence(timeout: 3) {
-                item = app.collectionViews.buttons["Call spots"].firstMatch
+        let start = app.buttons["game-on-start"]
+        for attempt in 1...3 where !start.exists {
+            let button = app.buttons["game-on-button"]
+            if button.waitForExistence(timeout: 4) {
+                if button.isHittable { button.tap() } else { button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+            } else {
+                let plus = app.buttons["composer-plus"]
+                guard plus.waitForExistence(timeout: 8) else { break }
+                plus.tap()
+                var item = app.buttons["composer-game-on"]
+                if !item.waitForExistence(timeout: 3) {
+                    item = app.collectionViews.buttons["Game on"].firstMatch
+                }
+                if item.waitForExistence(timeout: 3) { item.tap() }
             }
-            if item.waitForExistence(timeout: 3) { item.tap() }
-            if game.waitForExistence(timeout: 8) { break }
-            note("callSpots: sheet not open (attempt \(attempt)) note='\(lab(app, "spot-note"))'")
-            shot("a-callspots-no-sheet-\(attempt)")
+            if start.waitForExistence(timeout: 8) { break }
+            note("startGameOn: sheet not open (attempt \(attempt)) \(gameOnState(app))")
+            shot("a-gameon-no-sheet-\(attempt)")
         }
-        guard game.exists else {
-            XCTFail("Call spots sheet never opened: spot-note='\(lab(app, "spot-note"))' \(spotState(app))")
+        guard start.exists else {
+            XCTFail("Game on sheet never opened: \(gameOnState(app))")
             return false
         }
-        if focus(game, in: app) {
-            clear(game)
-            game.typeText(gameName)
+        let other = app.buttons["game-on-game-other"]
+        if other.waitForExistence(timeout: 3) { other.tap() }
+        let field = app.textFields["game-on-other-field"]
+        if field.waitForExistence(timeout: 3), focus(field, in: app) {
+            clear(field)
+            field.typeText(gameName)
         }
-        let call = app.buttons["spot-sheet-call"]
-        guard call.waitForExistence(timeout: 5) else {
-            XCTFail("The sheet has no Call spots button")
+        guard start.waitForExistence(timeout: 5) else {
+            XCTFail("The sheet has no Game on Start button")
             return false
         }
-        call.tap()
-        let closed = game.waitForNonExistence(timeout: 10)
-        let opened = el(app, "spot-card").waitForExistence(timeout: 10) || el(app, "active-call-bar").waitForExistence(timeout: 2)
-        note("callSpots sheetClosed=\(closed) opened=\(opened) error='\(lab(app, "spot-sheet-error"))' \(spotState(app))")
-        XCTAssertTrue(closed && opened, "Calling spots didn't open a call: error='\(lab(app, "spot-sheet-error"))' \(spotState(app))")
+        start.tap()
+        let closed = start.waitForNonExistence(timeout: 10)
+        let opened = el(app, "game-on-card").waitForExistence(timeout: 10)
+        note("startGameOn sheetClosed=\(closed) opened=\(opened) error='\(lab(app, "game-on-sheet-error"))' \(gameOnState(app))")
+        XCTAssertTrue(closed && opened, "Starting Game on didn't pin a card: error='\(lab(app, "game-on-sheet-error"))' \(gameOnState(app))")
         return closed && opened
     }
 
@@ -423,27 +451,25 @@ final class LiveTwoSim: XCTestCase {
         _ = flagTime("a-called", 90)
         var joined = false
         for _ in 0..<20 {
-            let join = el(app, "active-call-join")
-            let cardJoin = el(app, "spot-join")
-            if join.exists || cardJoin.exists {
-                note("B sees call: \(spotState(app))")
-                shot("b-05-spot-before-join")
-                let btn = join.exists ? join : cardJoin
-                if btn.isHittable { btn.tap() } else { btn.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+            let join = el(app, "game-on-join")
+            if join.exists {
+                note("B sees Game on: \(gameOnState(app))")
+                shot("b-05-gameon-before-join")
+                if join.isHittable { join.tap() } else { join.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
                 sleep(2)
                 joined = true
                 break
             }
             sleep(1)
         }
-        XCTAssertTrue(joined, "B never saw a call to join")
-        note("B after join: joined=\(joined) ready=\(el(app, "spot-ready").exists) \(spotState(app))")
+        XCTAssertTrue(joined, "B never saw a Game on to join")
+        note("B after join: joined=\(joined) ready=\(el(app, "game-on-ready").exists) \(gameOnState(app))")
         shot("b-06-after-join")
         flag("b-joined")
-        _ = flagTime("a-locked", 60)
-        note("B after lock: \(spotState(app))")
-        shot("b-07-after-lock")
-        flag("b-saw-lock")
+        _ = flagTime("a-ended", 60)
+        note("B after end: \(gameOnState(app))")
+        shot("b-07-after-end")
+        flag("b-saw-end")
         _ = flagTime("a-banner-done", 180)
         note("B during/after banner: link='\(linkNote(app))'")
         shot("b-08-after-banner")
@@ -520,14 +546,7 @@ final class LiveTwoSim: XCTestCase {
         flag("a-seen-B")
 
         let bOnA = bubble(app, containing: bBody)
-        if scrollChat(to: bOnA, in: app) {
-            if bOnA.isHittable { bOnA.tap() } else { bOnA.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
-            let react = app.buttons["react"]
-            if react.waitForExistence(timeout: 5) { react.tap() }
-            var thumbs = app.buttons["tapback-hand.thumbsup.fill"]
-            if !thumbs.waitForExistence(timeout: 5) { thumbs = app.buttons["Thumbs up"].firstMatch }
-            if thumbs.waitForExistence(timeout: 3) { thumbs.tap() }
-        }
+        _ = reactThumbsUp(app, on: bOnA)
         let chip = self.chip(app, under: bOnA)
         let reacted = chip.waitForExistence(timeout: 8)
         XCTAssertTrue(reacted, "A's thumbs-up never showed under '\(bBody)'")
@@ -538,38 +557,24 @@ final class LiveTwoSim: XCTestCase {
         note("A after B toggle: chip='\(chip.label)' selected=\(chip.isSelected)")
         shot("a-10-after-B-react")
 
-        let called = callSpots(app)
-        note("A called=\(called)")
+        let called = startGameOn(app)
+        note("A started Game on=\(called)")
         shot("a-11-called")
         flag("a-called")
         _ = flagTime("b-joined", 60)
-        note("A after B join: ready=\(el(app, "spot-ready").exists) \(spotState(app))")
+        note("A after B join: ready=\(el(app, "game-on-ready").exists) \(gameOnState(app))")
         shot("a-12-after-join")
-        let lock = el(app, "spot-lock")
-        let barLock = el(app, "active-call-lock")
-        let lockBtn = lock.exists ? lock : barLock
-        if lockBtn.waitForExistence(timeout: 8) {
-            note("A lock visible=true \(spotState(app))")
-            shot("a-13-lock-visible")
-            if lockBtn.isHittable { lockBtn.tap() } else { lockBtn.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+        let end = el(app, "game-on-end")
+        if end.waitForExistence(timeout: 8) {
+            note("A end visible=true \(gameOnState(app))")
+            shot("a-13-end-visible")
+            if end.isHittable { end.tap() } else { end.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
             sleep(2)
         } else {
-            note("A lock missing")
-            XCTFail("No Lock on A's call after B joined: \(spotState(app))")
+            note("A end missing")
+            XCTFail("No End on A's Game on after B joined: \(gameOnState(app))")
         }
-        note("A after lock: \(spotState(app))")
-        shot("a-14-locked")
-        flag("a-locked")
-        // End the call so it doesn't linger
-        sleep(2)
-        let end = el(app, "spot-end")
-        if end.exists {
-            if end.isHittable { end.tap() } else { end.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
-            let confirm = app.buttons["End spot"]
-            if confirm.waitForExistence(timeout: 4) { confirm.tap() }
-            sleep(1)
-        }
-        note("A after end: \(spotState(app))")
+        note("A after end: \(gameOnState(app))")
         shot("a-15-ended")
         flag("a-ended")
 

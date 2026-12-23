@@ -478,6 +478,14 @@ final class GameOnModelTests: XCTestCase {
         XCTAssertEqual(model.gameOnErrors[GameOnSeed.alexCall], GameOnProblem.full.message)
     }
 
+    func testAFailedJoinKeepsItsErrorWhenGameOnHasNotLoadedYet() async {
+        let model = model(.gameOn)
+        model.mockGameOn?.writesDown = true
+        await model.joinGameOn(GameOnSeed.alexCall)
+        XCTAssertEqual(model.gameOnErrors[GameOnSeed.alexCall], GameOnProblem.offline.message)
+        XCTAssertFalse(model.gameOns.first { $0.id == GameOnSeed.alexCall }?.seats.contains { $0.userId == model.chatViewerId && $0.isIn } ?? true)
+    }
+
     func testStarterClosesAndTheCardGoesButTheLineStays() async {
         let model = model(.gameOnMine)
         await model.retryGameOns()

@@ -185,6 +185,7 @@ final class SupabaseGameOnService: GameOnServing {
 /// starter-only close, ended when the last one leaves, idle after three hours.
 final class MockGameOnService: GameOnServing {
     private(set) var stored: [GameOn]
+    /// The member this mock is acting as. Two-client tests switch it per write.
     var viewerId: UUID
     /// The group's members. Seats of anyone else don't count.
     var memberIds: Set<UUID>

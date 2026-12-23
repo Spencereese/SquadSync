@@ -286,6 +286,11 @@ final class MockChatService: ChatService {
 
     func unsendAvailable() async -> Bool { unsends }
 
+    /// Snapshot of stored rows, for a two-client pipe that hides, duplicates, or reorders deliveries.
+    func storedMessages(squadId: UUID) -> [RemoteMessage] {
+        ordered(squadId)
+    }
+
     /// 0036's RPC, with the same checks in the same order and the same error text.
     func unsend(squadId: UUID, messageId: UUID) async throws -> Date {
         try failIfOffline()
@@ -457,13 +462,15 @@ final class MockChatService: ChatService {
         if olderDelay > 0 {
             try await Task.sleep(nanoseconds: UInt64(olderDelay * 1_000_000_000))
         }
+        try failIfOffline()
         if olderDown { throw BackendFailure.reconnecting }
         let earlier = ordered(squadId).filter { before.precedes(sentAt: $0.sentAt, id: $0.id) }
         return Array(earlier.suffix(limit))
     }
 
     func message(squadId: UUID, id: UUID) async throws -> RemoteMessage? {
-        stored.first { $0.squadId == squadId && $0.id == id }
+        try failIfOffline()
+        return stored.first { $0.squadId == squadId && $0.id == id }
     }
 
     /// Same order as the server's paging index: time, then id.
@@ -474,9 +481,13 @@ final class MockChatService: ChatService {
         }
     }
 
+    /// Tests and the two-client fabric: the whole mock server is unreachable.
+    var serverOffline = false
+
     /// The DEBUG network fault switch reaches the mock server too, as the
     /// error the live HTTP layer turns a dropped connection into.
     private func failIfOffline() throws {
+        if serverOffline { throw BackendFailure.reconnecting }
         #if DEBUG
         if NetworkFault.shared.isOffline { throw BackendFailure.reconnecting }
         #endif
@@ -505,16 +516,23 @@ final class MockChatService: ChatService {
 
     func newer(squadId: UUID, after: Date) async throws -> [RemoteMessage] {
         try failIfOffline()
-        return stored.filter { $0.squadId == squadId && $0.sentAt > after }
+        // Like live: at most `historyLimit` rows after the stamp, oldest first.
+        let rows = ordered(squadId).filter { $0.sentAt > after }
+        return Array(rows.prefix(SupabaseChatService.historyLimit))
     }
 
     func markRead(squadId: UUID, userId: UUID, at: Date, messageId: UUID?) async throws {
+        try failIfOffline()
         reads[userId] = at
     }
 
-    func reactions(squadId: UUID) async throws -> [ReactionMark] { reactionMarks }
+    func reactions(squadId: UUID) async throws -> [ReactionMark] {
+        try failIfOffline()
+        return reactionMarks
+    }
 
     func setReaction(squadId: UUID, messageId: UUID, userId: UUID, emoji: String, active: Bool) async throws {
+        try failIfOffline()
         if active {
             // 0036: nothing to react to once it's unsent.
             if unsends, stored.contains(where: { $0.id == messageId && $0.deletedAt != nil }) {
@@ -528,10 +546,14 @@ final class MockChatService: ChatService {
     }
 
     func reads(squadId: UUID) async throws -> [MemberRead] {
-        reads.map { MemberRead(userId: $0.key, lastReadAt: $0.value) }
+        try failIfOffline()
+        return reads.map { MemberRead(userId: $0.key, lastReadAt: $0.value) }
     }
 
-    func ownReadAt(squadId: UUID, userId: UUID) async throws -> Date? { reads[userId] }
+    func ownReadAt(squadId: UUID, userId: UUID) async throws -> Date? {
+        try failIfOffline()
+        return reads[userId]
+    }
 
     private var reactionMarks: [ReactionMark] = []
     private var reads: [UUID: Date] = [:]

@@ -350,7 +350,7 @@ final class LiveSessionModel {
         case ready
     }
 
-    init(config: BackendConfig, backend: BackendMode = .live, scenario: LaunchScenario = .seated, sessionStore: SessionStoring? = nil, outbox: ChatOutbox? = nil) {
+    init(config: BackendConfig, backend: BackendMode = .live, scenario: LaunchScenario = .seated, sessionStore: SessionStoring? = nil, outbox: ChatOutbox? = nil, mockWorld: MockChatWorld? = nil, mockViewer: UUID? = nil) {
         self.config = config
         self.backendMode = backend
         if let outbox {
@@ -366,10 +366,11 @@ final class LiveSessionModel {
         }
         if backend == .mock {
             let store = sessionStore ?? MemorySessionStore()
-            let session = AuthSession(
+            let viewer = mockViewer ?? mockWorld.map { _ in MockChatWorld.alex } ?? UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+            let session = mockWorld?.session(for: viewer) ?? AuthSession(
                 accessToken: "mock-access",
                 refreshToken: "mock-refresh",
-                userId: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
+                userId: viewer,
                 email: "spencer@squadsync.app"
             )
             // Onboarding scenarios start signed out (or, for the profile one, signed in
@@ -378,7 +379,7 @@ final class LiveSessionModel {
             if !signedOut { try? store.save(session) }
             let squads = MockSquadService()
             let arguments = ProcessInfo.processInfo.arguments
-            let chat = MockChatService(
+            let chat = mockWorld?.chat ?? MockChatService(
                 replies: scenario != .chatNoReplies,
                 historyDown: scenario == .chatHistoryFailed,
                 historyDelay: scenario == .chatHistorySlow ? 3 : 0,
@@ -398,7 +399,7 @@ final class LiveSessionModel {
             // UI tests: `-mock-no-photo-bucket` (no 0034), `-mock-photo-upload-delay <s>`
             // (each upload takes that long), `-mock-photo-fail-uploads <n>` (the next n
             // uploads drop), `-mock-photo-downloads-down` (photos in the thread don't load).
-            let media = MockChatMediaService(
+            let media = mockWorld?.media ?? MockChatMediaService(
                 bucketMissing: arguments.contains("-mock-no-photo-bucket"),
                 uploadDelay: Double(LaunchOptions.flag("-mock-photo-upload-delay", in: arguments) ?? "") ?? 0,
                 failingUploads: Int(LaunchOptions.flag("-mock-photo-fail-uploads", in: arguments) ?? "") ?? 0,
@@ -432,7 +433,11 @@ final class LiveSessionModel {
             self.mockPlay = Self.mockPlay(for: scenario, viewerId: session.userId, now: Date())
             self.mockProfiles = MockProfileService()
             self.mockSquads = squads
-            self.mockChat = chat
+            if let mockWorld {
+                self.mockChat = mockWorld.pipe(for: viewer)
+            } else {
+                self.mockChat = chat
+            }
             let sideThreads = MockSideThreadService()
             // `-mock-side-threads empty|down` (UI tests): no threads at all, or a server that's down.
             let sideMode = LaunchOptions.flag("-mock-side-threads", in: ProcessInfo.processInfo.arguments)
@@ -442,7 +447,12 @@ final class LiveSessionModel {
             if sideMode == "down" { sideThreads.failsReads = true }
             self.mockSideThreads = sideThreads
             self.mockInvites = MockInviteService(squads: squads)
-            self.mockGameOn = Self.mockGameOn(for: scenario, viewerId: session.userId, now: Date())
+            if let mockWorld {
+                mockWorld.gameOn.viewerId = viewer
+                self.mockGameOn = mockWorld.gameOn
+            } else {
+                self.mockGameOn = Self.mockGameOn(for: scenario, viewerId: session.userId, now: Date())
+            }
             self.mockAvatars = MockAvatarService(bucketMissing: !scenario.showsHomePrompts)
             if !scenario.showsHomePrompts {
                 self.invitePromptDismissed = true
@@ -1227,6 +1237,9 @@ final class LiveSessionModel {
             report(error)
             if let marks = try? await chatService(session).reactions(squadId: squad.id) {
                 board.replace(with: marks)
+            } else {
+                // Offline: the optimistic chip would otherwise stay with no server row.
+                _ = board.toggle(messageId: id, userId: session.userId, emoji: emoji)
             }
         }
     }
@@ -1608,6 +1621,8 @@ final class LiveSessionModel {
 
     private func gameOnService(_ session: AuthSession) -> GameOnServing {
         if let mockGameOn {
+            // Two clients can share one mock server; writes act as this session.
+            mockGameOn.viewerId = session.userId
             // The mock counts seats against the group the screen shows.
             if let squad { mockGameOn.memberIds = Set(squad.members.map(\.id)) }
             return mockGameOn
@@ -2076,6 +2091,8 @@ final class LiveSessionModel {
 
     /// Uploads whatever isn't stored yet, in order, then writes the message row.
     private func deliverPhotos(_ message: RemoteMessage, session: AuthSession) async {
+        inFlightSends.insert(message.id)
+        defer { inFlightSends.remove(message.id) }
         let media = mediaService(session)
         var upload = photoUploads[message.id] ?? ChatPhotoUpload(phase: .uploading, total: message.attachments.count)
         upload.phase = .uploading
@@ -2875,7 +2892,12 @@ final class LiveSessionModel {
         return session
     }
 
+    /// Sends still waiting on the server. A load or poll must not mark these failed.
+    @ObservationIgnored private var inFlightSends: Set<UUID> = []
+
     private func deliver(_ message: RemoteMessage, session: AuthSession) async {
+        inFlightSends.insert(message.id)
+        defer { inFlightSends.remove(message.id) }
         let chat = chatService(session)
         var error: Error?
         var receipt: SendReceipt?
@@ -2958,7 +2980,12 @@ final class LiveSessionModel {
         resumedAt = Date()
         liveSpotService = nil
         liveSpotToken = nil
-        guard usesLiveSocket else { return }
+        guard usesLiveSocket else {
+            // Mock has no socket: a trip to the background still needs a history
+            // catch-up, or messages that arrived while away stay missing.
+            await reloadChat()
+            return
+        }
         poll?.cancel()
         poll = nil
         expireStoredTokenIfRequested()
@@ -3100,7 +3127,11 @@ final class LiveSessionModel {
     #endif
 
     /// Tests: the mock chat server, to slow or fail its reads.
-    var mockChatService: MockChatService? { mockChat as? MockChatService }
+    var mockChatService: MockChatService? {
+        if let mock = mockChat as? MockChatService { return mock }
+        if let pipe = mockChat as? MockClientChat { return pipe.server }
+        return nil
+    }
 
     /// Retry on the older-page error row.
     func retryOlder() async {
@@ -3160,8 +3191,9 @@ final class LiveSessionModel {
     /// their original ids. Any the server already has leave the outbox.
     private func restoreOutbox(squadId: UUID, userId: UUID) {
         let items = outbox.load(squadId: squadId, userId: userId)
-        guard !items.isEmpty else { return }
-        let delivered = OutboxRestore.apply(items, to: &log)
+        var restored = log
+        let delivered = ChatOutboxResume.settle(items: items, log: &restored, inFlight: inFlightSends)
+        log = restored
         for id in delivered { outbox.remove(id: id, squadId: squadId, userId: userId) }
     }
 
@@ -3323,7 +3355,11 @@ final class LiveSessionModel {
             let cursor = try? await chat.ownReadAt(squadId: requested, userId: session.userId)
             let rows = try await chat.history(squadId: requested)
             guard HistoryMerge.accepts(requestSquad: requested, loadedSquad: loadedSquad) else { return }
-            log.adopt(replacingSquad: false, history: rows.map { $0.entry() })
+            var merged = log
+            try await ChatHistoryCatchUp.apply(log: &merged, history: rows) { after in
+                try await chat.newer(squadId: requested, after: after)
+            }
+            log = merged
             settleUnsent(rows.filter { $0.deletedAt != nil }.map(\.id))
             if !olderPagedThisSquad {
                 olderPaging.settleFirstRead(rowCount: rows.count, limit: SupabaseChatService.historyLimit)
@@ -3493,8 +3529,10 @@ final class LiveSessionModel {
             let rows = try await chatService(session).history(squadId: requested)
             guard HistoryMerge.accepts(requestSquad: requested, loadedSquad: loadedSquad) else { return }
             var merged = log
+            try await ChatHistoryCatchUp.apply(log: &merged, history: rows) { after in
+                try await self.chatService(session).newer(squadId: requested, after: after)
+            }
             let entries = rows.map { $0.entry() }
-            merged.adopt(replacingSquad: false, history: entries)
             #if DEBUG
             let changed = merged != log
             #endif
@@ -3509,6 +3547,14 @@ final class LiveSessionModel {
                 typingSettled(by: entries.filter { $0.sentAt > recent && !$0.isUnsent }, afterSignalOnly: true)
             }
             quietly(\.chatLoad, .loaded)
+            if let marks = try? await chatService(session).reactions(squadId: requested) {
+                var next = board
+                next.replace(with: marks)
+                quietly(\.board, next)
+            }
+            if let remoteReads = try? await chatService(session).reads(squadId: requested) {
+                quietly(\.reads, remoteReads)
+            }
             connectionProven()
             await loadGameOns(session)
             await loadPlaySessions(session)

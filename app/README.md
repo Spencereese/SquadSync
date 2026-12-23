@@ -49,6 +49,8 @@ xcodebuild -project app/SquadSync.xcodeproj -scheme SquadSync -destination "$DES
 
 That runs the unit tests and `AccessibilityUITests`, which looks up `tab-inbox`, `tab-space`, `voice-room`, and `handoff-menu`.
 
+Two-client reliability (mock world, drop/delay/duplicate/reorder, relaunch): `TwoClientReliabilityTests` on Linux (`bash scripts/run-linux-foundation-tests.sh`) and `TwoClientReliabilityModelTests` on the Mac. The live two-simulator interruption pass is in [docs/two-sim-reliability-runbook.md](docs/two-sim-reliability-runbook.md).
+
 ## Run in the Simulator
 
 ```bash

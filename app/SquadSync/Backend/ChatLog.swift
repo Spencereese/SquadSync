@@ -99,6 +99,14 @@ struct ChatLog: Equatable {
         entries[index].delivery = .sending
     }
 
+    /// A send that was still in flight when the app was killed or the process
+    /// lost the task. Rows the server already confirmed stay sent.
+    mutating func markInterruptedSendsFailed(except inFlight: Set<UUID> = []) {
+        for index in entries.indices where entries[index].delivery == .sending && !inFlight.contains(entries[index].id) {
+            entries[index].delivery = .failed
+        }
+    }
+
     /// Server rows and our own echo share an id. One row remains, marked sent.
     mutating func ingest(_ remote: [ChatEntry]) {
         // One assignment at the end, so a 50-row page sorts once.

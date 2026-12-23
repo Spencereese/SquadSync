@@ -91,6 +91,10 @@
 		A10000000000000000000997 /* LaunchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000987 /* LaunchTests.swift */; };
 		A10000000000000000000998 /* ChatDurability.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000988 /* ChatDurability.swift */; };
 		A10000000000000000000999 /* ChatDurabilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000001000 /* ChatDurabilityTests.swift */; };
+		A10000000000000000009602 /* ChatReliability.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000009601 /* ChatReliability.swift */; };
+		A10000000000000000009604 /* MockChatFabric.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000009603 /* MockChatFabric.swift */; };
+		A10000000000000000009606 /* TwoClientReliabilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000009605 /* TwoClientReliabilityTests.swift */; };
+		A10000000000000000009608 /* TwoClientReliabilityModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000009607 /* TwoClientReliabilityModelTests.swift */; };
 		A10000000000000000001002 /* ChatScrollController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000001001 /* ChatScrollController.swift */; };
 		A10000000000000000002002 /* SquadVoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000002001 /* SquadVoice.swift */; };
 		A10000000000000000002004 /* SquadVoiceSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000002003 /* SquadVoiceSheet.swift */; };
@@ -217,6 +221,10 @@
 		A10000000000000000000988 /* ChatDurability.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatDurability.swift; sourceTree = "<group>"; };
 		A10000000000000000000989 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
 		A10000000000000000001000 /* ChatDurabilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatDurabilityTests.swift; sourceTree = "<group>"; };
+		A10000000000000000009601 /* ChatReliability.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatReliability.swift; sourceTree = "<group>"; };
+		A10000000000000000009603 /* MockChatFabric.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockChatFabric.swift; sourceTree = "<group>"; };
+		A10000000000000000009605 /* TwoClientReliabilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TwoClientReliabilityTests.swift; sourceTree = "<group>"; };
+		A10000000000000000009607 /* TwoClientReliabilityModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TwoClientReliabilityModelTests.swift; sourceTree = "<group>"; };
 		A10000000000000000001001 /* ChatScrollController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatScrollController.swift; sourceTree = "<group>"; };
 		A10000000000000000002001 /* SquadVoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SquadVoice.swift; sourceTree = "<group>"; };
 		A10000000000000000002003 /* SquadVoiceSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SquadVoiceSheet.swift; sourceTree = "<group>"; };
@@ -369,6 +377,8 @@
 				A10000000000000000000985 /* OnboardingTests.swift */,
 				A10000000000000000000987 /* LaunchTests.swift */,
 				A10000000000000000001000 /* ChatDurabilityTests.swift */,
+				A10000000000000000009605 /* TwoClientReliabilityTests.swift */,
+				A10000000000000000009607 /* TwoClientReliabilityModelTests.swift */,
 				A10000000000000000000079 /* SpotThreadTests.swift */,
 				A1000000000000000000007D /* ChatModelTests.swift */,
 				A1000000000000000000007C /* ChatThreadTests.swift */,
@@ -406,6 +416,8 @@
 				A10000000000000000000988 /* ChatDurability.swift */,
 				A10000000000000000000051 /* Services.swift */,
 				A10000000000000000000052 /* MockBackend.swift */,
+				A10000000000000000009601 /* ChatReliability.swift */,
+				A10000000000000000009603 /* MockChatFabric.swift */,
 				A10000000000000000000053 /* SessionStore.swift */,
 				A10000000000000000000054 /* SupabaseHTTP.swift */,
 				A10000000000000000000055 /* SupabaseBackend.swift */,
@@ -610,6 +622,8 @@
 				A10000000000000000000993 /* ProfileGames.swift in Sources */,
 				A10000000000000000000996 /* LaunchBackend.swift in Sources */,
 				A10000000000000000000998 /* ChatDurability.swift in Sources */,
+				A10000000000000000009602 /* ChatReliability.swift in Sources */,
+				A10000000000000000009604 /* MockChatFabric.swift in Sources */,
 				A10000000000000000000992 /* Motion.swift in Sources */,
 				A10000000000000000000991 /* Palette.swift in Sources */,
 				A10000000000000000000990 /* Onboarding.swift in Sources */,
@@ -650,6 +664,8 @@
 				A10000000000000000000995 /* OnboardingTests.swift in Sources */,
 				A10000000000000000000997 /* LaunchTests.swift in Sources */,
 				A10000000000000000000999 /* ChatDurabilityTests.swift in Sources */,
+				A10000000000000000009606 /* TwoClientReliabilityTests.swift in Sources */,
+				A10000000000000000009608 /* TwoClientReliabilityModelTests.swift in Sources */,
 				A10000000000000000000089 /* SpotThreadTests.swift in Sources */,
 				A1000000000000000000008D /* ChatModelTests.swift in Sources */,
 				A1000000000000000000008C /* ChatThreadTests.swift in Sources */,

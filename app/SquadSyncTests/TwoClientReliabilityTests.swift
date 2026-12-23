@@ -175,6 +175,32 @@ final class TwoClientReliabilityTests: XCTestCase {
         XCTAssertEqual(riley.unreadCount(), 0)
     }
 
+    /// Returning at the bottom: the three messages arrive, unread is briefly 3,
+    /// then pinned catch-up marks them read. The jump pill stays hidden while
+    /// pinned. The divider is not part of this stand-in; it is settled once on
+    /// the first load (see ChatThreadTests).
+    func testForegroundCatchUpAtBottomClearsUnreadAndHidesTheJumpPill() async {
+        XCTAssertTrue(riley.pinnedToBottom)
+        await riley.catchUpIfPinned()
+        riley.background()
+        await alex.send("bg1")
+        await alex.send("bg2")
+        await alex.send("bg3")
+        XCTAssertFalse(riley.bodies().contains("bg3"), "Backgrounded client does not poll")
+        await riley.foreground()
+        XCTAssertEqual(riley.bodies().filter { $0.hasPrefix("bg") }, ["bg1", "bg2", "bg3"])
+        XCTAssertEqual(riley.unreadCount(), 3)
+        XCTAssertFalse(ChatJump.shows(pinned: riley.pinnedToBottom, hasMessages: true), "Jump to latest stays hidden while pinned to the bottom")
+        riley.pinnedToBottom = false
+        await riley.catchUpIfPinned()
+        XCTAssertEqual(riley.unreadCount(), 3, "A scrolled-up catch-up does not mark read")
+        XCTAssertTrue(ChatJump.shows(pinned: riley.pinnedToBottom, hasMessages: true))
+        riley.pinnedToBottom = true
+        await riley.catchUpIfPinned()
+        XCTAssertEqual(riley.unreadCount(), 0)
+        XCTAssertFalse(ChatJump.shows(pinned: true, hasMessages: true))
+    }
+
     func testForegroundSendIsConfirmedEvenWhenTheOtherClientIsBackgrounded() async {
         riley.background()
         let id = UUID()

@@ -76,6 +76,32 @@ final class TwoClientReliabilityModelTests: XCTestCase {
         XCTAssertTrue(riley.log.entries.contains { $0.body == "while riley was away" }, "The returning client must backfill")
     }
 
+    /// Live Scenario 4 with B at the bottom: backfill lands, unread is 3 until
+    /// pinned catch-up, the jump pill stays hidden, and the divider is not
+    /// reopened because it settled on the first load.
+    func testForegroundCatchUpAtBottomClearsUnreadWithoutAJumpPill() async {
+        XCTAssertNil(riley.unreadMarker.anchor)
+        await riley.catchUp(pinned: true)
+        alex.draft = "bg1"
+        await alex.send()
+        alex.draft = "bg2"
+        await alex.send()
+        alex.draft = "bg3"
+        await alex.send()
+        XCTAssertFalse(riley.log.entries.contains { $0.body == "bg3" })
+        await riley.becameActive()
+        XCTAssertEqual(riley.log.entries.filter { $0.body.hasPrefix("bg") }.map(\.body), ["bg1", "bg2", "bg3"])
+        XCTAssertEqual(riley.log.unreadCount(viewerId: MockChatWorld.riley), 3)
+        XCTAssertNil(riley.unreadMarker.anchor, "The divider settled on the first load and is not reopened")
+        XCTAssertFalse(ChatJump.shows(pinned: true, hasMessages: true), "Jump to latest stays hidden while pinned to the bottom")
+        XCTAssertTrue(ChatJump.shows(pinned: false, hasMessages: true), "Jump to latest shows only after scrolling up")
+        await riley.catchUp(pinned: false)
+        XCTAssertEqual(riley.log.unreadCount(viewerId: MockChatWorld.riley), 3, "A scrolled-up catch-up does not mark read")
+        await riley.catchUp(pinned: true)
+        XCTAssertEqual(riley.log.unreadCount(viewerId: MockChatWorld.riley), 0)
+        XCTAssertNil(riley.unreadMarker.anchor)
+    }
+
     func testPollBringsReactionsToTheOtherModel() async {
         guard let target = alex.log.entries.first?.id else {
             return XCTFail("Need a seeded message")

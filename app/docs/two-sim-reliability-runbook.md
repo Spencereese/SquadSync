@@ -108,11 +108,21 @@ Use a unique body per run, for example `R-<HHmmss>-1`.
 
 ### 4. Other client backgrounded while messages arrive
 
-1. Home on B (do not terminate).
+1. Leave B at the bottom of the chat, then Home (do not terminate).
 2. A sends three messages.
 3. Bring B back.
-4. Expect: B shows all three, in order, with no hole. Unread count matches the
-   messages B has not caught up to. After B is at the bottom, unread clears.
+4. Expect: B shows all three, in order, with no hole.
+   - Jump pill (`jump-to-latest`): hidden while B is pinned to the bottom.
+     It appears only after B scrolls up.
+   - Unread count: 3 until B is at the bottom and catch-up marks them read,
+     then 0. Scrolled-up catch-up does not mark them read.
+   - Unread divider (`unread-divider`): settled once on the chat's first load
+     and cleared when you send. Returning from Home does not reopen it for
+     messages that arrived while the same chat stayed open. `divider=none`
+     on this path is the current behavior, not a missed backfill.
+
+To see the jump pill and a leftover unread count, scroll B up before Home,
+then bring B back without jumping to the latest.
 
 November hypothesis to re-check: a foreground send on A while B is backgrounded
 must reach Sent on A without waiting for B, and B must backfill on return.

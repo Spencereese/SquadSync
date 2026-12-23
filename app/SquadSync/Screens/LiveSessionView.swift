@@ -125,6 +125,8 @@ final class LiveSessionModel {
     let mediaCache: ChatMediaCache
     /// Mock photo bucket. Internal so model tests can change it.
     let mockMedia: MockChatMediaService?
+    /// Per-client photo pipe when two models share a mock world.
+    let mockClientMedia: MockClientMedia?
     @ObservationIgnored private var liveMedia: (token: String, service: SupabaseChatMediaService)?
     /// Turns picked image data into an upload-ready JPEG. Tests swap it out.
     @ObservationIgnored var photoEncoder: @Sendable (Data) -> ChatPhotoEncoded? = { ChatPhotoEncoder.encode($0) }
@@ -407,6 +409,11 @@ final class LiveSessionModel {
             )
             chat.media = media
             self.mockMedia = media
+            if let mockWorld {
+                self.mockClientMedia = mockWorld.mediaPipe(for: viewer)
+            } else {
+                self.mockClientMedia = nil
+            }
             self.mediaCache = ChatMediaCache(directory: nil)
             // UI tests: a slow older page, so "before" and "after" a page lands can
             // both be read with nothing else moving the list.
@@ -623,6 +630,7 @@ final class LiveSessionModel {
             self.mockGameOn = nil
             self.mockAvatars = nil
             self.mockMedia = nil
+            self.mockClientMedia = nil
             self.mediaCache = .shared
             self.mockAuth = nil
             self.mockGames = nil
@@ -3615,6 +3623,7 @@ final class LiveSessionModel {
 
     /// One live photo service per access token, so its signed URLs are reused.
     private func mediaService(_ session: AuthSession) -> ChatMediaServing {
+        if let mockClientMedia { return mockClientMedia }
         if let mockMedia { return mockMedia }
         if let liveMedia, liveMedia.token == session.accessToken { return liveMedia.service }
         let made = SupabaseChatMediaService(

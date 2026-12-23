@@ -249,6 +249,10 @@ final class TwoClientReliabilityModelTests: XCTestCase {
         world.gamePipe(for: MockChatWorld.riley).offline = true
         await riley.joinGameOn(callId)
         XCTAssertEqual(riley.gameOnErrors[callId], GameOnProblem.offline.message, "An offline join must be refused honestly")
+        let storedAfterOffline = try XCTUnwrap(world.gameOn.stored.first { $0.id == callId })
+        XCTAssertNil(storedAfterOffline.closedAt, "The offline join must not close the call")
+        XCTAssertFalse(storedAfterOffline.seats.contains { $0.userId == MockChatWorld.riley && $0.isIn }, "The server must refuse the offline join")
+        XCTAssertTrue(storedAfterOffline.seats.contains { $0.userId == MockChatWorld.alex && $0.isIn })
         let afterOffline = try XCTUnwrap(alex.gameOns.first { $0.id == callId } ?? riley.gameOns.first { $0.id == callId })
         XCTAssertFalse(afterOffline.seats.contains { $0.userId == MockChatWorld.riley && $0.isIn }, "Riley must not be seated while offline")
         world.gamePipe(for: MockChatWorld.riley).offline = false

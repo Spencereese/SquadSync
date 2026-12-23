@@ -1665,10 +1665,15 @@ final class LiveSessionModel {
         guard let squad else { return }
         let requested = squad.id
         if gameOnSquad != requested {
+            // A write can fail before this group has ever been read. That first
+            // load must keep the write error; only a switch to another group
+            // drops the old cards' errors.
+            if gameOnSquad != nil {
+                gameOnErrors = [:]
+                gameOnNote = ""
+            }
             gameOnSquad = requested
             gameOns = []
-            gameOnErrors = [:]
-            gameOnNote = ""
             gameOnLoad = .idle
         }
         if gameOnLoad == .idle { quietly(\.gameOnLoad, GameOnLoad.loading) }

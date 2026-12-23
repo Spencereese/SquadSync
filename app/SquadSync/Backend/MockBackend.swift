@@ -127,6 +127,28 @@ final class MockSquadService: SquadService {
         return created
     }
 
+    /// Shared Friday roster for two mock clients. Both signed-in ids are members,
+    /// so a Game on one starts can be joined by the other.
+    func seedTwoClientSquad(alex: UUID, riley: UUID) -> SquadRecord {
+        let created = SquadRecord(
+            id: ChatSeed.squadId,
+            ownerId: alex,
+            name: "Friday",
+            members: [
+                SquadMemberRecord(id: alex, displayName: "Alex", defaultGame: "Call of Duty", isOwner: true),
+                SquadMemberRecord(id: riley, displayName: "Riley", defaultGame: "", isOwner: false),
+                SquadMemberRecord(id: SpotSeed.alex, displayName: "Alex P.", defaultGame: "Warzone", isOwner: false),
+                SquadMemberRecord(id: SpotSeed.jordan, displayName: "Jordan", defaultGame: "", isOwner: false),
+                SquadMemberRecord(id: SpotSeed.sam, displayName: "Sam", defaultGame: "", isOwner: false),
+                SquadMemberRecord(id: SpotSeed.casey, displayName: "Casey", defaultGame: "", isOwner: false)
+            ]
+        )
+        squad = created
+        return created
+    }
+
+    func seededSquad() -> SquadRecord? { squad }
+
     func addMember(id: UUID, name: String) {
         guard var squad else { return }
         guard !squad.members.contains(where: { $0.id == id }) else { return }

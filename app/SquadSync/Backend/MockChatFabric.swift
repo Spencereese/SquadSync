@@ -218,6 +218,8 @@ final class MockChatWorld {
     static let riley = ChatSeed.otherId
 
     let squadId: UUID
+    let squads: MockSquadService
+    let squad: SquadRecord
     let chat: MockChatService
     let media: MockChatMediaService
     let gameOn: MockGameOnService
@@ -230,6 +232,10 @@ final class MockChatWorld {
 
     init(squadId: UUID = ChatSeed.squadId, now: Date = Date()) {
         self.squadId = squadId
+        let squads = MockSquadService()
+        let squad = squads.seedTwoClientSquad(alex: Self.alex, riley: Self.riley)
+        self.squads = squads
+        self.squad = squad
         let chat = MockChatService()
         let media = MockChatMediaService()
         chat.media = media
@@ -238,7 +244,7 @@ final class MockChatWorld {
         self.media = media
         self.gameOn = MockGameOnService(
             viewerId: Self.alex,
-            memberIds: [Self.alex, Self.riley, SpotSeed.alex, SpotSeed.jordan, SpotSeed.sam]
+            memberIds: Set(squad.members.map(\.id))
         )
         self.alexChat = MockClientChat(server: chat, userId: Self.alex)
         self.rileyChat = MockClientChat(server: chat, userId: Self.riley)

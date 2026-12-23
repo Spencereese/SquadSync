@@ -235,16 +235,26 @@ final class TwoClientReliabilityModelTests: XCTestCase {
     // MARK: 8. Game on while reconnecting
 
     func testGameOnJoinWhileTheOtherClientReconnectsConverges() async throws {
+        XCTAssertTrue(alex.squad?.members.contains { $0.id == MockChatWorld.alex } == true)
+        XCTAssertTrue(alex.squad?.members.contains { $0.id == MockChatWorld.riley } == true)
+        XCTAssertTrue(riley.squad?.members.contains { $0.id == MockChatWorld.alex } == true)
+        XCTAssertTrue(riley.squad?.members.contains { $0.id == MockChatWorld.riley } == true)
         alex.openGameOn(game: "Warzone")
         alex.gameOnDraft.need = 1
         let started = await alex.startGameOn()
         XCTAssertTrue(started)
         await alex.retryGameOns()
         let callId = try XCTUnwrap(alex.liveGameOns().first?.id)
+        await riley.becameActive()
         world.gamePipe(for: MockChatWorld.riley).offline = true
+        await riley.joinGameOn(callId)
+        XCTAssertEqual(riley.gameOnErrors[callId], GameOnProblem.offline.message, "An offline join must be refused honestly")
+        let afterOffline = try XCTUnwrap(alex.gameOns.first { $0.id == callId } ?? riley.gameOns.first { $0.id == callId })
+        XCTAssertFalse(afterOffline.seats.contains { $0.userId == MockChatWorld.riley && $0.isIn }, "Riley must not be seated while offline")
         world.gamePipe(for: MockChatWorld.riley).offline = false
         await riley.becameActive()
         await riley.joinGameOn(callId)
+        XCTAssertNil(riley.gameOnErrors[callId])
         await alex.pollNow()
         await riley.pollNow()
         let alexCall = try XCTUnwrap(alex.gameOns.first { $0.id == callId })

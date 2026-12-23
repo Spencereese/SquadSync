@@ -298,6 +298,14 @@ final class TwoClientReliabilityTests: XCTestCase {
         let callId = try await alex.startGameOn(game: "Warzone", need: 1)
         riley.background()
         world.gamePipe(for: MockChatWorld.riley).offline = true
+        do {
+            try await riley.joinGameOn(callId)
+            XCTFail("An offline join must be refused")
+        } catch {
+            XCTAssertEqual(error as? GameOnProblem, .offline)
+        }
+        await alex.refreshGameOn()
+        XCTAssertFalse(alex.gameOns.first { $0.id == callId }?.seats.contains { $0.userId == MockChatWorld.riley && $0.isIn } ?? true)
         world.gamePipe(for: MockChatWorld.riley).offline = false
         try await riley.joinGameOn(callId)
         await alex.refreshGameOn()

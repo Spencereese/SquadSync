@@ -203,6 +203,8 @@ final class LiveSessionModel {
     @ObservationIgnored private var gameOnSquad: UUID?
     /// Mock Game on server. Internal so model tests can change what it holds.
     let mockGameOn: MockGameOnService?
+    /// Per-client Game on pipe when two models share a mock world.
+    let mockClientGameOn: MockClientGameOn?
     /// You just joined this group (an invite or a link): "I'm on" or Game on, once.
     var justJoined = false
     /// The small-group invite nudge, until you close it.
@@ -379,7 +381,7 @@ final class LiveSessionModel {
             // before the profile step), so the mock session is only saved for the rest.
             let signedOut = scenario.startsSignedOut
             if !signedOut { try? store.save(session) }
-            let squads = MockSquadService()
+            let squads = mockWorld?.squads ?? MockSquadService()
             let arguments = ProcessInfo.processInfo.arguments
             let chat = mockWorld?.chat ?? MockChatService(
                 replies: scenario != .chatNoReplies,
@@ -455,10 +457,11 @@ final class LiveSessionModel {
             self.mockSideThreads = sideThreads
             self.mockInvites = MockInviteService(squads: squads)
             if let mockWorld {
-                mockWorld.gameOn.viewerId = viewer
                 self.mockGameOn = mockWorld.gameOn
+                self.mockClientGameOn = mockWorld.gamePipe(for: viewer)
             } else {
                 self.mockGameOn = Self.mockGameOn(for: scenario, viewerId: session.userId, now: Date())
+                self.mockClientGameOn = nil
             }
             self.mockAvatars = MockAvatarService(bucketMissing: !scenario.showsHomePrompts)
             if !scenario.showsHomePrompts {
@@ -492,7 +495,7 @@ final class LiveSessionModel {
             } else if scenario.isChatScenario {
                 // History comes from the mock server on the first load, so the
                 // loading, empty, error, and unread states run like they do live.
-                let seeded = squads.seedSpotSquad(ownerId: session.userId)
+                let seeded = mockWorld?.squad ?? squads.seedSpotSquad(ownerId: session.userId)
                 self.squad = seeded
                 self.mockSpots = MockSpotService(viewerId: session.userId, ownerId: session.userId, call: nil)
                 // UI tests: `-mock-bump-seed` adds someone else's bump: of message 1 in
@@ -628,6 +631,7 @@ final class LiveSessionModel {
             self.mockCheckIns = nil
             self.mockPlay = nil
             self.mockGameOn = nil
+            self.mockClientGameOn = nil
             self.mockAvatars = nil
             self.mockMedia = nil
             self.mockClientMedia = nil
@@ -1628,9 +1632,12 @@ final class LiveSessionModel {
     // MARK: Game on
 
     private func gameOnService(_ session: AuthSession) -> GameOnServing {
+        if let mockClientGameOn {
+            // Shared mock world: this client's pipe owns offline and identity.
+            // Do not rewrite the shared member list from one model's squad.
+            return mockClientGameOn
+        }
         if let mockGameOn {
-            // Two clients can share one mock server; writes act as this session.
-            mockGameOn.viewerId = session.userId
             // The mock counts seats against the group the screen shows.
             if let squad { mockGameOn.memberIds = Set(squad.members.map(\.id)) }
             return mockGameOn

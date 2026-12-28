@@ -2356,6 +2356,24 @@ final class LiveSessionModel {
         emitTyping(signal == .start)
     }
 
+    /// Group members as mention targets (id + display name).
+    var mentionPeople: [ChatMentionPerson] {
+        (squad?.members ?? []).map { ChatMentionPerson(id: $0.id, displayName: $0.displayName) }
+    }
+
+    /// Other members matching the trailing `@` query. Empty when the picker is hidden.
+    var mentionCandidates: [ChatMentionPerson] {
+        ChatMentions.candidates(in: draft, members: mentionPeople, viewerId: chatViewerId)
+    }
+
+    var showsMentionPicker: Bool { !mentionCandidates.isEmpty }
+
+    /// Puts `@DisplayName ` in the draft in place of the active `@query`.
+    func insertMention(_ person: ChatMentionPerson) {
+        draft = ChatMentions.insert(displayName: person.displayName, into: draft)
+        draftEdited()
+    }
+
     /// Whether a typing signal would really go out right now.
     private var canSendTyping: Bool { typingAvailable && chatViewerId != nil }
 
@@ -4663,6 +4681,11 @@ struct LiveSessionView: View {
                 if let quote = model.replyQuote {
                     ChatReplyBanner(quote: quote) { model.cancelReply() }
                 }
+                if model.showsMentionPicker {
+                    ChatMentionPicker(people: model.mentionCandidates) { person in
+                        model.insertMention(person)
+                    }
+                }
                 #if DEBUG
                 if model.networkFaultArmed {
                     networkFaultToggle
@@ -6018,7 +6041,7 @@ struct LiveSessionView: View {
                     onOpen: { index in model.openPhoto(entry.id, index: index) }
                 )
                 if let caption = ChatPhotoCopy.caption(body: entry.body) {
-                    ChatLinkedText(runs: ChatLinkDetector.runs(in: caption), ink: bubbleInk(bubble))
+                    ChatLinkedText(runs: ChatMentions.runs(in: caption, members: model.mentionPeople), ink: bubbleInk(bubble), mentionInk: mentionInk(bubble))
                         .environment(\.openURL, OpenURLAction { url in model.openLink(url); return .handled })
                         .font(SQType.body)
                         .tint(bubbleInk(bubble))
@@ -6032,7 +6055,7 @@ struct LiveSessionView: View {
             .frame(minHeight: 44)
             .background(bubbleFill(bubble), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         } else {
-            ChatLinkedText(runs: ChatLinkDetector.runs(in: entry.body), ink: bubbleInk(bubble))
+            ChatLinkedText(runs: ChatMentions.runs(in: entry.body, members: model.mentionPeople), ink: bubbleInk(bubble), mentionInk: mentionInk(bubble))
                 .environment(\.openURL, OpenURLAction { url in model.openLink(url); return .handled })
                 .font(SQType.body)
                 .tint(bubbleInk(bubble))
@@ -6059,6 +6082,11 @@ struct LiveSessionView: View {
     private func bubbleInk(_ bubble: ChatBubble) -> Color {
         if bubble.mine { return .white }
         return bubble.entry.delivery == .failed ? SQColor.muted : SQColor.ink
+    }
+
+    /// Mentions stay bold on both bubble fills: white on yours, accent on theirs.
+    private func mentionInk(_ bubble: ChatBubble) -> Color {
+        bubble.mine ? .white : SQColor.accent
     }
 
     private func run(_ action: ChatAction, on id: UUID) {

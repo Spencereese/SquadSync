@@ -66,11 +66,14 @@ struct ChatTypingDots: View {
     }
 }
 
-/// A message body with its links underlined and tappable. Taps go through the
-/// environment's openURL, which the chat points at `LiveSessionModel.openLink`.
+/// A message body with its links underlined and tappable, and `@mentions` in
+/// semibold. Taps go through the environment's openURL, which the chat points
+/// at `LiveSessionModel.openLink`.
 struct ChatLinkedText: View {
-    let runs: [ChatTextRun]
+    let runs: [ChatBodyRun]
     let ink: Color
+    /// Mention ink: white on your bubble, accent on theirs, so both stay readable.
+    var mentionInk: Color? = nil
 
     var body: some View {
         Text(attributed)
@@ -82,7 +85,12 @@ struct ChatLinkedText: View {
             // Explicit keys: UIKit and SwiftUI both name foregroundColor and
             // underlineStyle, and the short forms are ambiguous with both imported.
             var piece = AttributedString(run.text)
-            piece[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = ink
+            if run.mention != nil {
+                piece[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = mentionInk ?? ink
+                piece[AttributeScopes.SwiftUIAttributes.FontAttribute.self] = SQType.body.weight(.semibold)
+            } else {
+                piece[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = ink
+            }
             if let link = run.link {
                 piece[AttributeScopes.FoundationAttributes.LinkAttribute.self] = link.url
                 piece[AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self] = .single
@@ -90,6 +98,45 @@ struct ChatLinkedText: View {
             result.append(piece)
         }
         return result
+    }
+}
+
+/// Compact mention suggestions over the composer. Hidden (zero layout) when
+/// no `@` query is active. Horizontal and capped so AX5 never squeezes the list.
+struct ChatMentionPicker: View {
+    let people: [ChatMentionPerson]
+    let pick: (ChatMentionPerson) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: SQSpace.s) {
+                ForEach(people) { person in
+                    Button {
+                        pick(person)
+                    } label: {
+                        Text(person.displayName)
+                            .font(SQType.label)
+                            .foregroundStyle(SQColor.ink)
+                            .lineLimit(1)
+                            .padding(.horizontal, SQSpace.m)
+                            .padding(.vertical, SQSpace.xs)
+                            .frame(minHeight: 44)
+                            .background(SQColor.surface2, in: Capsule())
+                            .overlay { Capsule().stroke(SQColor.hairline, lineWidth: 1) }
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Mention \(person.displayName)")
+                    .accessibilityIdentifier(ChatMentions.optionIdentifier(for: person.id))
+                }
+            }
+            .padding(.horizontal, SQSpace.xs)
+        }
+        .frame(maxHeight: typeSize.isAccessibilitySize ? 52 : 56)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(ChatMentions.pickerIdentifier)
     }
 }
 

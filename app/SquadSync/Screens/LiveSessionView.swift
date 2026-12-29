@@ -240,6 +240,10 @@ final class LiveSessionModel {
     var voiceSheetOpen = false
     /// Live only: the squad's Stream voice room. Created on first use.
     @ObservationIgnored private var squadVoice: SquadVoiceSession?
+    /// Speaker / earpiece for mock and live. Tests and Linux use the no-op.
+    @ObservationIgnored private let voiceAudio: VoiceAudioRouting = LiveSessionModel.defaultVoiceAudio()
+    /// Mock occupant ids currently in the in-memory room.
+    @ObservationIgnored private var mockVoiceIds: [String] = []
     /// Which backend this model runs. Voice only ever reaches Stream on `.live`.
     private let backendMode: BackendMode
     /// The engine every live voice room gets: Stream's SDK where it's linked (the
@@ -256,6 +260,14 @@ final class LiveSessionModel {
         return StreamVoiceEngine(tokens: tokens)
         #else
         return UnlinkedSquadVoiceEngine()
+        #endif
+    }
+
+    static func defaultVoiceAudio() -> VoiceAudioRouting {
+        #if canImport(AVFoundation) && os(iOS)
+        return AVVoiceAudioSession()
+        #else
+        return NoopVoiceAudioRouting()
         #endif
     }
     /// The status line the last failed send wrote, so a later success can clear exactly that.
@@ -2604,8 +2616,9 @@ final class LiveSessionModel {
         }
     }
 
-    /// Presence strip rows for the home header. Only real signals: spot seats,
-    /// check-ins once the server is known to have them, and the viewer.
+    /// Presence strip rows for the home header. Only real signals: voice,
+    /// Game on seats, spot seats, check-ins once the server is known to have
+    /// them, and the viewer.
     func presenceEntries(now: Date) -> [SquadPresenceEntry] {
         guard let squad else { return [] }
         return SquadPresence.entries(
@@ -2614,9 +2627,27 @@ final class LiveSessionModel {
             viewerId: viewerId ?? profile?.id,
             spot: spot,
             now: now,
-            availability: WhosIn.availabilityByMember(checkIns: checkIns, squadId: squad.id, caps: checkInCaps, now: now)
+            availability: WhosIn.availabilityByMember(checkIns: checkIns, squadId: squad.id, caps: checkInCaps, now: now),
+            voiceIds: voiceMemberIds,
+            gameOns: liveGameOns(now: now)
         )
     }
+
+    /// Who presence can honestly place in the voice room.
+    var voiceMemberIds: Set<UUID> {
+        if let live = voicePill.live, live.joined {
+            var ids = Set(live.members.compactMap { UUID(uuidString: $0.userId) })
+            if let viewer = viewerId ?? profile?.id { ids.insert(viewer) }
+            return ids
+        }
+        if voicePill.joined {
+            return Set(mockVoiceIds.compactMap(UUID.init(uuidString:)))
+        }
+        return []
+    }
+
+    /// True while the compact voice bar should sit under the header.
+    var showsVoiceBar: Bool { voicePill.isIn }
 
     /// Rows for the who's-in sheet.
     func whosInEntries(now: Date) -> [WhosInEntry] {
@@ -2769,20 +2800,58 @@ final class LiveSessionModel {
         }
         let user = (viewerId ?? profile?.id)?.uuidString ?? "viewer"
         if voicePill.joined {
-            await voiceRoom.leave(userId: user)
+            await leaveMockVoice(userId: user)
         } else {
             voicePill.connection = .connecting
             await voiceRoom.join(userId: user)
+            try? voiceAudio.activate(speakerOn: voicePill.speakerOn)
         }
+        syncMockVoicePill(userId: user)
+    }
+
+    private func leaveMockVoice(userId: String) async {
+        await voiceRoom.leave(userId: user)
+        voiceAudio.deactivate()
+        voicePill.muted = false
+    }
+
+    private func syncMockVoicePill(userId: String) {
+        mockVoiceIds = voiceRoom.participants.map(\.id)
         voicePill.joined = voiceRoom.participants.contains { $0.id == user }
         voicePill.count = voiceRoom.participants.count
         voicePill.connection = voiceRoom.connection
+        if let index = voiceRoom.participants.firstIndex(where: { $0.id == user }) {
+            voicePill.muted = voiceRoom.participants[index].muted
+        }
     }
 
-    // MARK: Squad voice (live)
+    // MARK: Squad voice (live and mock bar)
 
-    /// What the voice sheet shows. Idle with the mock backend.
-    var squadVoiceState: SquadVoiceState { voicePill.live ?? SquadVoiceState() }
+    /// What the voice sheet and the inline bar show.
+    var squadVoiceState: SquadVoiceState {
+        if let live = voicePill.live { return live }
+        guard voicePill.joined else {
+            return SquadVoiceState(muted: voicePill.muted, speakerOn: voicePill.speakerOn)
+        }
+        let you = (viewerId ?? profile?.id)?.uuidString ?? "viewer"
+        let members = voiceRoom.participants.map { person in
+            SquadVoiceMember(
+                id: person.id,
+                userId: person.id,
+                name: person.id == you ? (profile?.displayName ?? "You") : "Group member",
+                muted: person.muted,
+                speaking: person.speakingLevel > 0.2 && !person.muted,
+                isYou: person.id == you
+            )
+        }
+        return SquadVoiceState(phase: .connected, members: members, muted: voicePill.muted, speakerOn: voicePill.speakerOn)
+    }
+
+    /// Occupant names for the compact bar, you first.
+    var voiceBarNames: String {
+        let names = squadVoiceState.members.map { $0.isYou ? "You" : $0.name }
+        return names.joined(separator: ", ")
+    }
 
     /// The squad's room, built on the first live join. Nil on the mock backend:
     /// nothing there may construct the Stream engine.
@@ -2795,7 +2864,7 @@ final class LiveSessionModel {
             refresher: tokenRefresher
         )
         Self.voiceEnginesBuilt += 1
-        let room = SquadVoiceSession(tokens: tokens, engine: Self.makeVoiceEngine(tokens))
+        let room = SquadVoiceSession(tokens: tokens, engine: Self.makeVoiceEngine(tokens), audio: voiceAudio)
         room.onChange = { [weak self] state in
             Task { @MainActor in self?.voicePill.live = state }
         }
@@ -2809,21 +2878,63 @@ final class LiveSessionModel {
     }
 
     func joinSquadVoice() async {
-        guard voicePill.live != nil, let squad, let room = liveVoiceRoom() else { return }
+        if voicePill.live == nil {
+            if !voicePill.joined { await toggleVoice() }
+            return
+        }
+        guard let squad, let room = liveVoiceRoom() else { return }
         await room.join(squadId: squad.id, name: profile?.displayName ?? "You")
         voicePill.live = room.state
     }
 
     func leaveSquadVoice() async {
+        if voicePill.live == nil {
+            if voicePill.joined { await toggleVoice() }
+            voiceSheetOpen = false
+            return
+        }
         guard let room = squadVoice else { return }
         await room.leave()
         voicePill.live = room.state
     }
 
     func toggleSquadVoiceMute() async {
+        if voicePill.live == nil {
+            guard voicePill.joined else {
+                voicePill.muted.toggle()
+                return
+            }
+            let user = (viewerId ?? profile?.id)?.uuidString ?? "viewer"
+            let next = !voicePill.muted
+            await voiceRoom.mute(userId: user, muted: next)
+            voicePill.muted = next
+            return
+        }
         guard let room = squadVoice else { return }
         await room.toggleMute()
         voicePill.live = room.state
+    }
+
+    func toggleSquadVoiceSpeaker() {
+        if voicePill.live == nil {
+            let next = !voicePill.speakerOn
+            if voicePill.joined {
+                do {
+                    try voiceAudio.setSpeaker(next)
+                    voicePill.speakerOn = next
+                } catch {}
+            } else {
+                voicePill.speakerOn = next
+            }
+            return
+        }
+        guard let room = squadVoice else { return }
+        room.toggleSpeaker()
+        voicePill.live = room.state
+    }
+
+    func openVoiceSheet() {
+        voiceSheetOpen = true
     }
 
     func signOut() async {
@@ -2835,6 +2946,7 @@ final class LiveSessionModel {
         } else if voicePill.joined {
             await toggleVoice()
         }
+        voiceAudio.deactivate()
         // Unsent messages belong to this account; the next person doesn't get them.
         if let user = viewerId ?? profile?.id { outbox.clear(userId: user) }
         olderPaging = ChatOlderPaging()
@@ -4270,6 +4382,18 @@ struct LiveSessionView: View {
     private var ready: some View {
         VStack(alignment: .leading, spacing: rowGap) {
             homeHeader
+            if model.showsVoiceBar {
+                VoiceRoomBar(
+                    title: model.voicePill.title,
+                    names: model.voiceBarNames,
+                    muted: model.squadVoiceState.muted,
+                    speakerOn: model.squadVoiceState.speakerOn,
+                    onOpen: { model.openVoiceSheet() },
+                    onMute: { Task { await model.toggleSquadVoiceMute() } },
+                    onSpeaker: { model.toggleSquadVoiceSpeaker() },
+                    onLeave: { Task { await model.leaveSquadVoice() } }
+                )
+            }
             readyBody
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }

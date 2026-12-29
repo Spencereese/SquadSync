@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// The squad's always-open voice room (live backend): join, leave, mute, and who's
+/// The group's always-open voice room: join, leave, mute, speaker, and who's
 /// in it. Rules and copy live in `SquadVoiceState` (SquadVoice.swift); this only
 /// draws them. While voice isn't set up (function not deployed, Stream secrets
 /// unset, or no voice SDK in this build) it says "Voice isn't set up yet" and
-/// never shows anyone as connected.
+/// never shows anyone as connected. The mock backend uses the same sheet.
 struct SquadVoiceSheet: View {
     let model: LiveSessionModel
     @Environment(\.dismiss) private var dismiss
@@ -132,6 +132,16 @@ struct SquadVoiceSheet: View {
                 .buttonStyle(.bordered)
                 .accessibilityLabel(state.muted ? "Unmute your mic" : "Mute your mic")
                 .accessibilityIdentifier("voice-mute")
+            }
+            if state.canSpeaker {
+                Button {
+                    model.toggleSquadVoiceSpeaker()
+                } label: {
+                    Text(state.speakerTitle).frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel(state.speakerOn ? "Speaker on. Switch to earpiece." : "Earpiece. Switch to speaker.")
+                .accessibilityIdentifier("voice-speaker")
             }
             if state.canLeave {
                 Button(role: .destructive) {

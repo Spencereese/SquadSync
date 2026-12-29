@@ -99,6 +99,10 @@
 		A10000000000000000002002 /* SquadVoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000002001 /* SquadVoice.swift */; };
 		A10000000000000000002004 /* SquadVoiceSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000002003 /* SquadVoiceSheet.swift */; };
 		A10000000000000000002006 /* SquadVoiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000002005 /* SquadVoiceTests.swift */; };
+		A10000000000000000002102 /* VoiceAudioSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000002101 /* VoiceAudioSession.swift */; };
+		A10000000000000000002104 /* VoiceRoomBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000002103 /* VoiceRoomBar.swift */; };
+		A10000000000000000002106 /* SquadPresenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000002105 /* SquadPresenceTests.swift */; };
+		A10000000000000000002108 /* SquadVoiceUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000002107 /* SquadVoiceUITests.swift */; };
 		A10000000000000000003208 /* PlaySessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000003207 /* PlaySessionTests.swift */; };
 		A10000000000000000003206 /* PlaySessionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000003205 /* PlaySessionViews.swift */; };
 		A10000000000000000003204 /* PlaySessionService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000003203 /* PlaySessionService.swift */; };
@@ -229,6 +233,10 @@
 		A10000000000000000002001 /* SquadVoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SquadVoice.swift; sourceTree = "<group>"; };
 		A10000000000000000002003 /* SquadVoiceSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SquadVoiceSheet.swift; sourceTree = "<group>"; };
 		A10000000000000000002005 /* SquadVoiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SquadVoiceTests.swift; sourceTree = "<group>"; };
+		A10000000000000000002101 /* VoiceAudioSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceAudioSession.swift; sourceTree = "<group>"; };
+		A10000000000000000002103 /* VoiceRoomBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceRoomBar.swift; sourceTree = "<group>"; };
+		A10000000000000000002105 /* SquadPresenceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SquadPresenceTests.swift; sourceTree = "<group>"; };
+		A10000000000000000002107 /* SquadVoiceUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SquadVoiceUITests.swift; sourceTree = "<group>"; };
 		A10000000000000000003207 /* PlaySessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaySessionTests.swift; sourceTree = "<group>"; };
 		A10000000000000000003205 /* PlaySessionViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaySessionViews.swift; sourceTree = "<group>"; };
 		A10000000000000000003203 /* PlaySessionService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaySessionService.swift; sourceTree = "<group>"; };
@@ -330,6 +338,7 @@
 				A10000000000000000000010 /* ThreadView.swift */,
 				A10000000000000000000011 /* VoiceRoomView.swift */,
 				A10000000000000000002003 /* SquadVoiceSheet.swift */,
+				A10000000000000000002103 /* VoiceRoomBar.swift */,
 				A10000000000000000000056 /* LiveSessionView.swift */,
 				A10000000000000000003424 /* ChatPhotoViews.swift */,
 				A10000000000000000009561 /* ChatSearchSheet.swift */,
@@ -365,6 +374,7 @@
 				A10000000000000000000015 /* StoreTests.swift */,
 				A10000000000000000000031 /* VoiceRoomServiceTests.swift */,
 				A10000000000000000002005 /* SquadVoiceTests.swift */,
+				A10000000000000000002105 /* SquadPresenceTests.swift */,
 				A10000000000000000003105 /* SideThreadListTests.swift */,
 				A10000000000000000003103 /* SideThreadPushTests.swift */,
 				A10000000000000000000057 /* ChatLogTests.swift */,
@@ -397,6 +407,7 @@
 				A10000000000000000000034 /* AccessibilityUITests.swift */,
 				A10000000000000000009564 /* ChatSearchUITests.swift */,
 				A10000000000000000005504 /* ChatComposerTimestampUITests.swift */,
+				A10000000000000000002107 /* SquadVoiceUITests.swift */,
 			);
 			path = SquadSyncUITests;
 			sourceTree = "<group>";
@@ -411,6 +422,7 @@
 				A10000000000000000003409 /* AvatarService.swift */,
 				A10000000000000000003407 /* GameOnService.swift */,
 				A10000000000000000002001 /* SquadVoice.swift */,
+				A10000000000000000002101 /* VoiceAudioSession.swift */,
 				A10000000000000000000983 /* ProfileGames.swift */,
 				A10000000000000000000986 /* LaunchBackend.swift */,
 				A10000000000000000000988 /* ChatDurability.swift */,
@@ -608,6 +620,8 @@
 				A10000000000000000000975 /* CheckInService.swift in Sources */,
 				A10000000000000000002002 /* SquadVoice.swift in Sources */,
 				A10000000000000000002004 /* SquadVoiceSheet.swift in Sources */,
+				A10000000000000000002104 /* VoiceRoomBar.swift in Sources */,
+				A10000000000000000002102 /* VoiceAudioSession.swift in Sources */,
 				A10000000000000000000974 /* WhosIn.swift in Sources */,
 				A10000000000000000003206 /* PlaySessionViews.swift in Sources */,
 				A10000000000000000003410 /* GameOnViews.swift in Sources */,
@@ -652,6 +666,7 @@
 				A10000000000000000000029 /* StoreTests.swift in Sources */,
 				A10000000000000000000033 /* VoiceRoomServiceTests.swift in Sources */,
 				A10000000000000000002006 /* SquadVoiceTests.swift in Sources */,
+				A10000000000000000002106 /* SquadPresenceTests.swift in Sources */,
 				A10000000000000000003106 /* SideThreadListTests.swift in Sources */,
 				A10000000000000000003104 /* SideThreadPushTests.swift in Sources */,
 				A10000000000000000000047 /* ChatLogTests.swift in Sources */,
@@ -684,6 +699,7 @@
 				A10000000000000000000035 /* AccessibilityUITests.swift in Sources */,
 				A10000000000000000009574 /* ChatSearchUITests.swift in Sources */,
 				A10000000000000000005514 /* ChatComposerTimestampUITests.swift in Sources */,
+				A10000000000000000002108 /* SquadVoiceUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

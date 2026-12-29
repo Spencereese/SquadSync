@@ -23,6 +23,7 @@ skip_app = {
 skip_tests = {
     "ChatPhotoEncoderTests.swift",  # UIKit
     "ChatModelTests.swift",         # LiveSessionModel
+    "ChatMentionsModelTests.swift", # LiveSessionModel
     "SquadHomeTests.swift",
     "TwoClientReliabilityModelTests.swift",
 }

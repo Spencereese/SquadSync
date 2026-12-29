@@ -16,7 +16,7 @@ import LiveKit
 // never sees this file; the pure parts it uses live in SquadVoice.swift
 // (`SquadVoiceRoster`, `SquadVoiceJoinFailure`) and are tested there.
 
-final class LiveKitVoiceEngine: NSObject, SquadVoiceEngine, RoomDelegate {
+final class LiveKitVoiceEngine: NSObject, SquadVoiceEngine, RoomDelegate, @unchecked Sendable {
     let isLinked = true
     var onMembers: (([SquadVoiceMember]) -> Void)?
     var onDropped: ((String) -> Void)?
@@ -137,7 +137,7 @@ final class LiveKitVoiceEngine: NSObject, SquadVoiceEngine, RoomDelegate {
 
     private func members(of room: Room) -> [SquadVoiceMember] {
         var participants: [Participant] = [room.localParticipant]
-        participants.append(contentsOf: room.remoteParticipants.values)
+        participants.append(contentsOf: room.remoteParticipants.values.map { $0 as Participant })
         let you = identity
         return SquadVoiceRoster.members(
             participants.map { participant in

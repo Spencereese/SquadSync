@@ -18,7 +18,7 @@ tests = root / "app" / "SquadSyncTests"
 skip_imports = ("SwiftUI", "UIKit", "UserNotifications", "PhotosUI")
 skip_app = {
     "PushCoordinator.swift",
-    "StreamVoiceEngine.swift",
+    "LiveKitVoiceEngine.swift",
 }
 skip_tests = {
     "ChatPhotoEncoderTests.swift",  # UIKit

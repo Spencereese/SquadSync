@@ -1,33 +1,31 @@
 import Foundation
 
-// Squad voice: one always-open, audio-only room per squad on Stream Video.
+// Squad voice: one always-open, audio-only room per group on LiveKit.
 //
 // The app asks the sq8-voice-token function (supabase/functions/sq8-voice-token)
-// for a short-lived Stream call token, then hands it to a `SquadVoiceEngine`.
-// The app build uses `StreamVoiceEngine` (StreamVoiceEngine.swift, on the
-// Stream Video Swift SDK). Builds without the SDK, the Linux harness and tests
+// for a short-lived LiveKit access token, then hands it to a `SquadVoiceEngine`.
+// The app build uses `LiveKitVoiceEngine` (LiveKitVoiceEngine.swift, on the
+// LiveKit Swift SDK). Builds without the SDK, the Linux harness and tests
 // use `UnlinkedSquadVoiceEngine`, which never connects. With the function not
-// deployed (404), the Stream secrets unset (503) or no SDK, the room says
+// deployed (404), the LiveKit secrets unset (503) or no SDK, the room says
 // "Voice isn't set up yet". Nothing in this file ever reports a connection
 // that didn't happen. See "Voice" in app/README.md.
 //
 // Foundation only, so the Linux harness builds and tests it.
 
-/// What sq8-voice-token returns for a squad member.
+/// What sq8-voice-token returns for a group member.
 struct SquadVoiceGrant: Equatable, Decodable {
-    let apiKey: String
+    let url: String
     let token: String
-    let userId: String
-    let callType: String
-    let callId: String
+    let room: String
+    let identity: String
     let expiresAt: Date
 
     enum CodingKeys: String, CodingKey {
-        case apiKey = "api_key"
+        case url
         case token
-        case userId = "user_id"
-        case callType = "call_type"
-        case callId = "call_id"
+        case room
+        case identity
         case expiresAt = "expires_at"
     }
 
@@ -40,7 +38,7 @@ struct SquadVoiceGrant: Equatable, Decodable {
 }
 
 enum SquadVoiceProblem: Error, Equatable {
-    /// The function isn't deployed, the Stream secrets aren't set, or this build
+    /// The function isn't deployed, the LiveKit secrets aren't set, or this build
     /// has no voice SDK. Never shown as a connection.
     case notSetUp
     case notMember
@@ -76,7 +74,7 @@ enum SquadVoiceFunction {
         switch status {
         case 200..<300:
             guard let grant = try? BackendJSON.decoder.decode(SquadVoiceGrant.self, from: body),
-                  !grant.token.isEmpty, !grant.apiKey.isEmpty, !grant.callId.isEmpty else {
+                  !grant.token.isEmpty, !grant.url.isEmpty, !grant.room.isEmpty, !grant.identity.isEmpty else {
                 return .failure(.failed("Voice answered with something unreadable."))
             }
             return .success(grant)
@@ -175,7 +173,7 @@ struct SquadVoiceMember: Identifiable, Equatable {
 }
 
 /// Turns the engine's participant list into the rows the sheet shows. Pure, so
-/// the Linux harness tests it; `StreamVoiceEngine` feeds it Stream's participants.
+/// the Linux harness tests it; `LiveKitVoiceEngine` feeds it LiveKit's participants.
 enum SquadVoiceRoster {
     struct Entry: Equatable {
         let id: String
@@ -185,7 +183,12 @@ enum SquadVoiceRoster {
         let isSpeaking: Bool
     }
 
-    static let callIdPrefix = "sq8-"
+    static let roomPrefix = "sq8-"
+
+    /// "sq8-<group uuid>" for this group's LiveKit room.
+    static func room(for squadId: UUID) -> String {
+        "\(roomPrefix)\(squadId.uuidString.lowercased())"
+    }
 
     /// You first, then everyone else by name. One row per connection, so the
     /// same person on two devices shows twice rather than being guessed away.
@@ -210,14 +213,14 @@ enum SquadVoiceRoster {
             }
     }
 
-    /// "sq8-<squad uuid>" back to the squad, so an expired token can be fetched again.
-    static func squadId(fromCallId callId: String) -> UUID? {
-        guard callId.hasPrefix(callIdPrefix) else { return nil }
-        return UUID(uuidString: String(callId.dropFirst(callIdPrefix.count)))
+    /// "sq8-<group uuid>" back to the group, so an expired token can be fetched again.
+    static func squadId(fromRoom room: String) -> UUID? {
+        guard room.hasPrefix(roomPrefix) else { return nil }
+        return UUID(uuidString: String(room.dropFirst(roomPrefix.count)))
     }
 }
 
-/// Plain words for a join or a connection that Stream turned down or lost.
+/// Plain words for a join or a connection that LiveKit turned down or lost.
 enum SquadVoiceJoinFailure {
     static let dropped = "Voice disconnected. Join again when you're ready."
 
@@ -233,7 +236,7 @@ enum SquadVoiceJoinFailure {
     }
 }
 
-/// The audio connection itself (Stream's SDK in a build that links it).
+/// The audio connection itself (LiveKit's SDK in a build that links it).
 /// Engines deliver `onMembers` and `onDropped` on the main queue.
 protocol SquadVoiceEngine: AnyObject {
     /// False when this build has no voice SDK; the room then never tries.
@@ -247,7 +250,7 @@ protocol SquadVoiceEngine: AnyObject {
     func leave() async
 }
 
-/// For builds without the Stream SDK (and tests): never connects.
+/// For builds without the LiveKit SDK (and tests): never connects.
 final class UnlinkedSquadVoiceEngine: SquadVoiceEngine {
     let isLinked = false
     var onMembers: (([SquadVoiceMember]) -> Void)?
@@ -301,7 +304,7 @@ struct SquadVoiceState: Equatable {
         }
     }
 
-    /// Only while connected: the list is what Stream says, never a guess.
+    /// Only while connected: the list is what LiveKit says, never a guess.
     var emptyLine: String? {
         guard phase == .connected, members.isEmpty else { return nil }
         return "No one else is here yet."

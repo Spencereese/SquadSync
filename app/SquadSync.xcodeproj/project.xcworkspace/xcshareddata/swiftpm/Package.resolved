@@ -1,31 +1,21 @@
 {
-  "originHash" : "5f4a33fd9333090f1a6ecf12d0eacdc174e1c6490727850bd95ef20d4d124208",
   "pins" : [
     {
-      "identity" : "stream-core-swift",
+      "identity" : "client-sdk-swift",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/GetStream/stream-core-swift.git",
+      "location" : "https://github.com/livekit/client-sdk-swift",
       "state" : {
-        "revision" : "880e48dc91ea15de2f104ae4f6da38d185846a0d",
-        "version" : "0.18.0"
+        "revision" : "d7fa66c27009e15b04ccec7807fbd928a2e473ff",
+        "version" : "2.21.0"
       }
     },
     {
-      "identity" : "stream-video-swift",
+      "identity" : "livekit-ffi-xcframework",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/GetStream/stream-video-swift",
+      "location" : "https://github.com/livekit/livekit-ffi-xcframework.git",
       "state" : {
-        "revision" : "5fda355f0a682ebbf1e131d80d38386acd4c4406",
-        "version" : "1.57.0"
-      }
-    },
-    {
-      "identity" : "stream-video-swift-webrtc",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/GetStream/stream-video-swift-webrtc.git",
-      "state" : {
-        "revision" : "e313c8689d98c4bf8ef9d77e2574d3e9115dce38",
-        "version" : "156.0.7"
+        "revision" : "e26f5ea129b7dd6f63e6887e845494a24cb1cd32",
+        "version" : "0.13.4"
       }
     },
     {
@@ -35,6 +25,15 @@
       "state" : {
         "revision" : "3d537cb81aef272a03cb3be815439e9bf0eb3bd3",
         "version" : "1.39.0"
+      }
+    },
+    {
+      "identity" : "webrtc-xcframework",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/livekit/webrtc-xcframework.git",
+      "state" : {
+        "revision" : "0aeab84526aa1ab982ecf67378a3b4ef967b8fbe",
+        "version" : "150.7871.10"
       }
     }
   ],

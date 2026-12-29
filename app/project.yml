@@ -16,9 +16,9 @@ settings:
   "CODE_SIGN_IDENTITY[sdk=iphoneos*]": Apple Development
   DEVELOPMENT_TEAM: K4ZTXPQ8J9
 packages:
-  StreamVideo:
-    url: https://github.com/GetStream/stream-video-swift
-    exactVersion: 1.57.0
+  LiveKit:
+    url: https://github.com/livekit/client-sdk-swift
+    from: 2.21.0
 targets:
   SquadSync:
     type: application
@@ -26,8 +26,8 @@ targets:
     sources:
       - SquadSync
     dependencies:
-      - package: StreamVideo
-        product: StreamVideo
+      - package: LiveKit
+        product: LiveKit
     configFiles:
       Debug: Base.xcconfig
       Release: Base.xcconfig

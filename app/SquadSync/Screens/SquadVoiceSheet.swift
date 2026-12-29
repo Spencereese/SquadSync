@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The group's always-open voice room: join, leave, mute, speaker, and who's
 /// in it. Rules and copy live in `SquadVoiceState` (SquadVoice.swift); this only
-/// draws them. While voice isn't set up (function not deployed, Stream secrets
+/// draws them. While voice isn't set up (function not deployed, LiveKit secrets
 /// unset, or no voice SDK in this build) it says "Voice isn't set up yet" and
 /// never shows anyone as connected. The mock backend uses the same sheet.
 struct SquadVoiceSheet: View {

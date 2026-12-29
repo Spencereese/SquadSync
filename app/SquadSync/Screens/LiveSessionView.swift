@@ -2828,17 +2828,17 @@ final class LiveSessionModel {
     }
 
     private func leaveMockVoice(userId: String) async {
-        await voiceRoom.leave(userId: user)
+        await voiceRoom.leave(userId: userId)
         voiceAudio.deactivate()
         voicePill.muted = false
     }
 
     private func syncMockVoicePill(userId: String) {
         mockVoiceIds = voiceRoom.participants.map(\.id)
-        voicePill.joined = voiceRoom.participants.contains { $0.id == user }
+        voicePill.joined = voiceRoom.participants.contains { $0.id == userId }
         voicePill.count = voiceRoom.participants.count
         voicePill.connection = voiceRoom.connection
-        if let index = voiceRoom.participants.firstIndex(where: { $0.id == user }) {
+        if let index = voiceRoom.participants.firstIndex(where: { $0.id == userId }) {
             voicePill.muted = voiceRoom.participants[index].muted
         }
     }

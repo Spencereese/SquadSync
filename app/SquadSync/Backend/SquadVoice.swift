@@ -160,6 +160,8 @@ final class SupabaseSquadVoiceTokens: SquadVoiceTokenFetching {
 /// One person in the room, as the engine reports them.
 struct SquadVoiceMember: Identifiable, Equatable {
     let id: String
+    /// The signed-in user id when the engine knows it. Empty when it doesn't.
+    var userId: String = ""
     var name: String
     var muted: Bool
     var speaking: Bool
@@ -193,6 +195,7 @@ enum SquadVoiceRoster {
                 let trimmed = entry.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 return SquadVoiceMember(
                     id: entry.id,
+                    userId: entry.userId,
                     name: trimmed.isEmpty || trimmed == entry.userId ? "Group member" : trimmed,
                     muted: !entry.hasAudio,
                     speaking: entry.hasAudio && entry.isSpeaking,
@@ -271,6 +274,8 @@ struct SquadVoiceState: Equatable {
     var phase: SquadVoicePhase = .idle
     var members: [SquadVoiceMember] = []
     var muted = false
+    /// Speaker is the default route; earpiece is the other choice.
+    var speakerOn = true
 
     var joined: Bool { phase == .connected }
     var canJoin: Bool {
@@ -281,6 +286,10 @@ struct SquadVoiceState: Equatable {
     }
     var canLeave: Bool { phase == .connected || phase == .loading }
     var canMute: Bool { phase == .connected }
+    var canSpeaker: Bool { phase == .connected }
+
+    var speakerTitle: String { speakerOn ? "Speaker" : "Earpiece" }
+    var muteTitle: String { muted ? "Unmute" : "Mute" }
 
     var statusLine: String {
         switch phase {
@@ -334,14 +343,16 @@ final class SquadVoiceSession {
     private(set) var state = SquadVoiceState()
     private let tokens: SquadVoiceTokenFetching
     private let engine: SquadVoiceEngine
+    private let audio: VoiceAudioRouting
     /// Joins are numbered so a leave during a slow join wins.
     private var attempt = 0
     /// Every state change, including ones the engine reports on its own.
     var onChange: ((SquadVoiceState) -> Void)?
 
-    init(tokens: SquadVoiceTokenFetching, engine: SquadVoiceEngine) {
+    init(tokens: SquadVoiceTokenFetching, engine: SquadVoiceEngine, audio: VoiceAudioRouting = NoopVoiceAudioRouting()) {
         self.tokens = tokens
         self.engine = engine
+        self.audio = audio
         engine.onMembers = { [weak self] members in
             guard let self, self.state.phase == .connected else { return }
             self.state.members = members
@@ -349,7 +360,8 @@ final class SquadVoiceSession {
         }
         engine.onDropped = { [weak self] reason in
             guard let self, self.state.phase == .connected else { return }
-            self.state = SquadVoiceState(phase: .failed(.failed(reason)), members: [], muted: self.state.muted)
+            self.audio.deactivate()
+            self.state = SquadVoiceState(phase: .failed(.failed(reason)), members: [], muted: self.state.muted, speakerOn: self.state.speakerOn)
             self.onChange?(self.state)
         }
     }
@@ -363,10 +375,10 @@ final class SquadVoiceSession {
         guard state.canJoin else { return }
         attempt += 1
         let mine = attempt
-        set(SquadVoiceState(phase: .loading, members: [], muted: state.muted))
+        set(SquadVoiceState(phase: .loading, members: [], muted: state.muted, speakerOn: state.speakerOn))
         // No SDK, no request: there's nothing a token could connect to.
         guard engine.isLinked else {
-            set(SquadVoiceState(phase: .notSetUp, members: [], muted: state.muted))
+            set(SquadVoiceState(phase: .notSetUp, members: [], muted: state.muted, speakerOn: state.speakerOn))
             return
         }
         do {
@@ -377,25 +389,46 @@ final class SquadVoiceSession {
                 await engine.leave()
                 return
             }
-            set(SquadVoiceState(phase: .connected, members: members, muted: state.muted))
+            try? audio.activate(speakerOn: state.speakerOn)
+            set(SquadVoiceState(phase: .connected, members: members, muted: state.muted, speakerOn: state.speakerOn))
         } catch let problem as SquadVoiceProblem {
             guard mine == attempt else { return }
-            set(SquadVoiceState(phase: problem == .notSetUp ? .notSetUp : .failed(problem), members: [], muted: state.muted))
+            set(SquadVoiceState(phase: problem == .notSetUp ? .notSetUp : .failed(problem), members: [], muted: state.muted, speakerOn: state.speakerOn))
         } catch {
             guard mine == attempt else { return }
             if RequestNoise.isCancellation(error) {
-                set(SquadVoiceState(phase: .idle, members: [], muted: state.muted))
+                set(SquadVoiceState(phase: .idle, members: [], muted: state.muted, speakerOn: state.speakerOn))
                 return
             }
-            set(SquadVoiceState(phase: .failed(.failed("Couldn't join voice. Try again.")), members: [], muted: state.muted))
+            set(SquadVoiceState(phase: .failed(.failed("Couldn't join voice. Try again.")), members: [], muted: state.muted, speakerOn: state.speakerOn))
         }
     }
 
     func leave() async {
         attempt += 1
         let wasIn = state.phase == .connected || state.phase == .loading
-        set(SquadVoiceState(phase: .idle, members: [], muted: state.muted))
+        if wasIn { audio.deactivate() }
+        set(SquadVoiceState(phase: .idle, members: [], muted: state.muted, speakerOn: state.speakerOn))
         if wasIn { await engine.leave() }
+    }
+
+    /// Speaker only flips once routing took it; a failure leaves it as it was.
+    func toggleSpeaker() {
+        let next = !state.speakerOn
+        guard state.phase == .connected else {
+            var copy = state
+            copy.speakerOn = next
+            set(copy)
+            return
+        }
+        do {
+            try audio.setSpeaker(next)
+            var copy = state
+            copy.speakerOn = next
+            set(copy)
+        } catch {
+            // Stays as it was.
+        }
     }
 
     /// Muted only flips once the engine took it; a failure leaves it as it was.

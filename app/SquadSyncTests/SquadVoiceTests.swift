@@ -355,7 +355,7 @@ final class SquadVoiceTests: XCTestCase {
             .init(id: "s4", userId: "u4", name: "u4", hasAudio: true, isSpeaking: false),
         ], you: "me")
         XCTAssertEqual(members.map(\.id), ["s1", "s2", "s4", "s3"])
-        XCTAssertEqual(members[0], SquadVoiceMember(id: "s1", name: "Spencer", muted: true, speaking: false, isYou: true),
+        XCTAssertEqual(members[0], SquadVoiceMember(id: "s1", userId: "me", name: "Spencer", muted: true, speaking: false, isYou: true),
                        "A muted mic is never shown as speaking")
         XCTAssertEqual(members[1].name, "Avery")
         XCTAssertEqual(members[2].name, "Group member", "A bare user id is not a name")
@@ -393,6 +393,78 @@ final class SquadVoiceTests: XCTestCase {
         pill.count = 2
         XCTAssertEqual(pill.title, "In voice · 2")
         XCTAssertTrue(pill.isIn)
+        XCTAssertTrue(pill.speakerOn)
+        XCTAssertFalse(pill.muted)
+    }
+
+    func testSpeakerDefaultsOnAndRoutingFollowsJoinToggleAndLeave() async {
+        let audio = RecordingVoiceAudioRouting()
+        let engine = FakeSquadVoiceEngine()
+        engine.roster = [you]
+        let session = SquadVoiceSession(tokens: FakeSquadVoiceTokens(.success(grant)), engine: engine, audio: audio)
+        XCTAssertTrue(session.state.speakerOn)
+        await session.join(squadId: squad, name: "Spencer")
+        XCTAssertEqual(audio.activations, [true])
+        XCTAssertTrue(session.state.speakerOn)
+        session.toggleSpeaker()
+        XCTAssertFalse(session.state.speakerOn)
+        XCTAssertEqual(audio.speakers, [false])
+        session.toggleSpeaker()
+        XCTAssertTrue(session.state.speakerOn)
+        XCTAssertEqual(audio.speakers, [false, true])
+        await session.leave()
+        XCTAssertEqual(audio.deactivations, 1)
+        XCTAssertTrue(session.state.speakerOn, "Leaving keeps the speaker preference")
+        XCTAssertEqual(session.state.phase, .idle)
+    }
+
+    func testAFailedJoinNeverTouchesTheAudioSession() async {
+        let audio = RecordingVoiceAudioRouting()
+        let engine = FakeSquadVoiceEngine()
+        engine.connectError = SquadVoiceProblem.failed("Stream said no.")
+        let session = SquadVoiceSession(tokens: FakeSquadVoiceTokens(.success(grant)), engine: engine, audio: audio)
+        await session.join(squadId: squad, name: "Spencer")
+        XCTAssertTrue(audio.activations.isEmpty)
+        XCTAssertEqual(audio.deactivations, 0)
+    }
+
+    func testADroppedRoomDeactivatesAudio() async {
+        let audio = RecordingVoiceAudioRouting()
+        let engine = FakeSquadVoiceEngine()
+        engine.roster = [you]
+        let session = SquadVoiceSession(tokens: FakeSquadVoiceTokens(.success(grant)), engine: engine, audio: audio)
+        await session.join(squadId: squad, name: "Spencer")
+        engine.onDropped?("Lost the voice connection.")
+        XCTAssertEqual(audio.deactivations, 1)
+        XCTAssertEqual(session.state.phase, .failed(.failed("Lost the voice connection.")))
+    }
+
+    func testNoopRoutingAcceptsEveryCall() throws {
+        let audio = NoopVoiceAudioRouting()
+        try audio.activate(speakerOn: true)
+        try audio.setSpeaker(false)
+        audio.deactivate()
+    }
+}
+
+/// Records activate / speaker / deactivate so Linux tests can see the session.
+final class RecordingVoiceAudioRouting: VoiceAudioRouting {
+    private(set) var activations: [Bool] = []
+    private(set) var speakers: [Bool] = []
+    private(set) var deactivations = 0
+    var failSpeaker = false
+
+    func activate(speakerOn: Bool) throws {
+        activations.append(speakerOn)
+    }
+
+    func setSpeaker(_ on: Bool) throws {
+        if failSpeaker { throw SquadVoiceProblem.offline }
+        speakers.append(on)
+    }
+
+    func deactivate() {
+        deactivations += 1
     }
 }
 

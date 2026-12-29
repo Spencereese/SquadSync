@@ -2,16 +2,18 @@ import Foundation
 
 /// What the presence strip can honestly say about one member.
 ///
-/// There is no heartbeat or "online" feed. The real signals are the open spot
-/// call's seats, the member's own check-in (`sq8_check_ins`, honor system; see
-/// `WhosIn.swift`), and the fact that the viewer has the app open. Without
-/// check-ins on the server everyone else is `.unknown` ("presence isn't tracked
-/// yet"); with them, a member who hasn't checked in is `.notCheckedIn`.
+/// There is no heartbeat or "online" feed. The real signals are the voice room,
+/// a live Game on seat, the member's own check-in (`sq8_check_ins`, honor
+/// system; see `WhosIn.swift`), and the fact that the viewer has the app open.
+/// Without check-ins on the server everyone else is `.unknown` ("presence isn't
+/// tracked yet"); with them, a member who hasn't checked in is `.notCheckedIn`.
 /// Nothing here ever claims "online".
 enum SquadPresenceStatus: Equatable, CaseIterable {
-    /// Seated on a locked spot call: the squad locked in for this game.
+    /// In the group's voice room. Highest priority: talking beats a seat.
+    case inVoice
+    /// Seated on a locked Game on (or a locked spot call).
     case locked
-    /// Seated on the open spot call. Joining means ready, so there is no separate Ready state.
+    /// Seated on an open Game on. Joining means ready, so there is no separate Ready state.
     case inSpot
     /// Checked in as on now, inside the 60-minute window.
     case availableNow
@@ -29,7 +31,8 @@ enum SquadPresenceStatus: Equatable, CaseIterable {
     /// Lower sorts first in the strip.
     var rank: Int {
         switch self {
-        case .locked: 0
+        case .inVoice: 0
+        case .locked: 1
         case .inSpot: 2
         case .availableNow: 3
         case .later: 4
@@ -43,8 +46,9 @@ enum SquadPresenceStatus: Equatable, CaseIterable {
     /// Short visible word under the avatar. Unknown stays blank instead of guessing.
     var shortLabel: String {
         switch self {
+        case .inVoice: "In voice"
         case .locked: "Locked in"
-        case .inSpot: "In spot"
+        case .inSpot: "Game on"
         case .availableNow: "On now"
         case .later: "Later"
         case .cantPlay: "Can't play"
@@ -56,8 +60,9 @@ enum SquadPresenceStatus: Equatable, CaseIterable {
     /// VoiceOver phrase.
     var spoken: String {
         switch self {
+        case .inVoice: "in the voice room"
         case .locked: "locked in"
-        case .inSpot: "in the spot call"
+        case .inSpot: "in a game"
         case .availableNow: "on now, from their check-in"
         case .later: "on later, from their check-in"
         case .cantPlay: "can't play, from their check-in"
@@ -105,7 +110,7 @@ struct SquadPresenceEntry: Identifiable, Equatable {
         if status != .you { bits.append(status.spoken) }
         if let game {
             switch gameSource {
-            case .some(.spot): bits.append("spot game \(game)")
+            case .some(.spot): bits.append("playing \(game)")
             case .some(.profileDefault), .none: bits.append("usually plays \(game)")
             }
         }
@@ -115,14 +120,22 @@ struct SquadPresenceEntry: Identifiable, Equatable {
 
 enum SquadPresence {
     /// A seat only counts while the call is open and not past its window, or once it is locked.
-    /// After the seat, the check-in decides, when the server has check-ins.
+    /// Voice beats a seat. After the seat, the check-in decides, when the server has check-ins.
     static func status(
         memberId: UUID,
         viewerId: UUID?,
         spot: SpotCall?,
         now: Date,
-        availability: WhosInAvailability? = nil
+        availability: WhosInAvailability? = nil,
+        inVoice: Bool = false,
+        gameOns: [GameOn] = [],
+        memberIds: Set<UUID>? = nil
     ) -> SquadPresenceStatus {
+        if inVoice { return .inVoice }
+        if let seated = gameOnSeat(memberId: memberId, calls: gameOns, now: now, memberIds: memberIds) {
+            if seated.status == .locked { return .locked }
+            return .inSpot
+        }
         if let spot, let seat = spot.seat(for: memberId), seat.isIn {
             if spot.status == .locked { return .locked }
             if spot.status == .open, spot.closedAt == nil, !SpotCallRules.showsExpired(spot, now: now) {
@@ -145,7 +158,19 @@ enum SquadPresence {
         }
     }
 
-    /// Strip order: status rank (locked, in spot, you, unknown), then the
+    /// The live Game on this member is seated on, if any.
+    static func gameOnSeat(
+        memberId: UUID,
+        calls: [GameOn],
+        now: Date,
+        memberIds: Set<UUID>? = nil
+    ) -> GameOn? {
+        GameOnRules.live(calls, now: now, memberIds: memberIds).first { call in
+            GameOnRules.players(call, memberIds: memberIds).contains { $0.userId == memberId }
+        }
+    }
+
+    /// Strip order: status rank (voice, locked, Game on, you, unknown), then the
     /// owner, then name (case-insensitive), then id so ties never reshuffle.
     static func entries(
         members: [SquadMemberRecord],
@@ -153,17 +178,37 @@ enum SquadPresence {
         viewerId: UUID?,
         spot: SpotCall?,
         now: Date,
-        availability: [UUID: WhosInAvailability]? = nil
+        availability: [UUID: WhosInAvailability]? = nil,
+        voiceIds: Set<UUID> = [],
+        gameOns: [GameOn] = []
     ) -> [SquadPresenceEntry] {
+        let ids = Set(members.map(\.id))
         let built = members.map { member -> SquadPresenceEntry in
             // nil map: the server has no check-ins. A map: a missing member hasn't checked in.
             let checkIn = availability.map { $0[member.id] ?? .notCheckedIn }
-            let state = Self.status(memberId: member.id, viewerId: viewerId, spot: spot, now: now, availability: checkIn)
-            let seated = state == .locked || state == .inSpot
+            let state = Self.status(
+                memberId: member.id,
+                viewerId: viewerId,
+                spot: spot,
+                now: now,
+                availability: checkIn,
+                inVoice: voiceIds.contains(member.id),
+                gameOns: gameOns,
+                memberIds: ids
+            )
+            let gameSeat = Self.gameOnSeat(memberId: member.id, calls: gameOns, now: now, memberIds: ids)
+            let seatedSpot = {
+                guard let spot, let seat = spot.seat(for: member.id), seat.isIn else { return false }
+                if spot.status == .locked { return true }
+                return spot.status == .open && spot.closedAt == nil && !SpotCallRules.showsExpired(spot, now: now)
+            }()
             let fallback = member.defaultGame.trimmingCharacters(in: .whitespacesAndNewlines)
             let game: String?
             let source: SquadPresenceGameSource?
-            if seated, let spot {
+            if let gameSeat {
+                game = gameSeat.game
+                source = .spot
+            } else if seatedSpot, let spot {
                 game = spot.game
                 source = .spot
             } else if !fallback.isEmpty {
@@ -203,9 +248,9 @@ enum SquadPresence {
         entries.contains { $0.status == .unknown }
     }
 
-    /// Members who are on: checked in as on now, or seated on the spot call.
+    /// Members who are on: in the voice room, checked in as on now, or seated on a Game on.
     static func onCount(_ entries: [SquadPresenceEntry]) -> Int {
-        entries.filter { [.availableNow, .inSpot, .locked].contains($0.status) }.count
+        entries.filter { [.inVoice, .availableNow, .inSpot, .locked].contains($0.status) }.count
     }
 
     /// The strip's entry to the who's-in sheet: a count when anyone is on.
@@ -270,6 +315,10 @@ struct VoicePillState: Equatable {
     var joined = false
     var count = 0
     var connection: VoiceConnectionState = .idle
+    /// Mock mute. Live mute lives on `live`.
+    var muted = false
+    /// Speaker is the default; mock and live both start here.
+    var speakerOn = true
     /// The live squad room. Nil with the mock backend.
     var live: SquadVoiceState?
 
@@ -277,6 +326,9 @@ struct VoicePillState: Equatable {
 
     /// In the room (live or mock), for the pill's icon and tint.
     var isIn: Bool { live?.joined ?? joined }
+
+    var isMuted: Bool { live?.muted ?? muted }
+    var isSpeakerOn: Bool { live?.speakerOn ?? speakerOn }
 
     var title: String {
         if let live { return live.pillTitle }

@@ -178,7 +178,7 @@ final class SquadHomeTests: XCTestCase {
         let call = spot(seats: [seat(viewer, "Grok Test", ready: true)])
         let seated = SquadPresence.entries(members: members, ownerId: viewer, viewerId: viewer, spot: call, now: now)
         XCTAssertEqual(seated.first?.status, .inSpot)
-        XCTAssertEqual(seated.first?.spokenLabel, "Grok Test, you, owner, in the spot call, spot game Warzone")
+        XCTAssertEqual(seated.first?.spokenLabel, "Grok Test, you, owner, in a game, playing Warzone")
         let other = SquadPresence.entries(members: [member(riley, "Riley")], ownerId: nil, viewerId: viewer, spot: nil, now: now)
         XCTAssertFalse(other.first?.spokenLabel.contains("you") ?? true)
     }

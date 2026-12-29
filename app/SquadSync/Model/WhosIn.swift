@@ -412,8 +412,9 @@ struct WhosInEntry: Identifiable, Equatable {
 
     var seatLine: String? {
         switch seat {
-        case .some(.locked): "Locked in on the spot call"
-        case .some(.inSpot): "In the spot call"
+        case .some(.locked): "Locked in on Game on"
+        case .some(.inSpot): "In a game"
+        case .some(.inVoice): "In the voice room"
         default: nil
         }
     }
@@ -426,7 +427,7 @@ struct WhosInEntry: Identifiable, Equatable {
         if let seatLine { bits.append(seatLine.lowercased()) }
         if let game {
             switch gameSource {
-            case .some(.spot): bits.append("spot game \(game)")
+            case .some(.spot): bits.append("playing \(game)")
             case .some(.steam): bits.append("playing \(game) on Steam")
             case .some(.checkIn(let platform)):
                 let on = platform.map { " on \($0.label)" } ?? ""

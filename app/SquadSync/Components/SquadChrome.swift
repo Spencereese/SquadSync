@@ -56,6 +56,7 @@ struct SQAvatar: View {
 
     private var ringColor: Color {
         switch status {
+        case .inVoice: SQColor.signal
         case .locked: SQColor.accent
         case .inSpot: SQColor.signal
         case .availableNow: SQColor.online.opacity(0.8)
@@ -68,6 +69,7 @@ struct SQAvatar: View {
 
     private var badgeSymbol: String? {
         switch status {
+        case .inVoice: "waveform"
         case .locked: "lock.fill"
         case .inSpot: "gamecontroller.fill"
         case .later: "clock"

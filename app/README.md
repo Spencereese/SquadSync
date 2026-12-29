@@ -2,7 +2,7 @@
 
 SwiftUI iPhone app for Phase 1. The target is iPhone only. Mock data only. No networking, no Supabase client, and no third-party packages.
 
-The only dependency is the Stream Video Swift SDK, through Swift Package Manager, pinned to exactly 1.57.0 with `Package.resolved` committed. The first build resolves it from GitHub. There are no CocoaPods or Carthage checkouts. Simulator builds are arm64 only (`EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64`) and unsigned (`CODE_SIGNING_ALLOWED[sdk=iphonesimulator*] = NO`), so they need no certificate. Device builds sign automatically with Apple Development for team `K4ZTXPQ8J9`, with no command-line overrides; the Mac needs that team's Apple Development certificate.
+The only dependency is the LiveKit Swift SDK, through Swift Package Manager, from 2.21.0 up to the next major version, with `Package.resolved` committed. The first build resolves it from GitHub. There are no CocoaPods or Carthage checkouts. Simulator builds are arm64 only (`EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64`) and unsigned (`CODE_SIGNING_ALLOWED[sdk=iphonesimulator*] = NO`), so they need no certificate. Device builds sign automatically with Apple Development for team `K4ZTXPQ8J9`, with no command-line overrides; the Mac needs that team's Apple Development certificate.
 
 Builds, simulator runs, and screenshots happen on the Mac mini. GitHub Actions on this branch runs the Linux SQL RLS, FCM payload and copy-check jobs only.
 
@@ -105,7 +105,7 @@ xcrun simctl launch "$UDID" com.spencereese.squadsync -backend mock -scenario sp
 
 `-backend mock -scenario playSessions` opens the chat with play sessions: Alex's Warzone session tonight (Alex and Jordan in, Sam out, you haven't answered), your Halo Infinite session in two days, a cancelled one, and one that's over. Upcoming sessions stay in the chat as cards (the top of the screen only has Game on); when one's start time comes it's pinned as a Game on card with I'm in (`plannedStarting`). Schedule a session is in the composer's + menu. `playSessionsEmpty` starts with none, `playSessionsMissing` acts like a server without the `sq8_sessions` tables (the sheet says so and Schedule is off), and `playSessionsFailed` fails every read until you tap Try again. Play sessions use the live `sq8_sessions` and `sq8_session_rsvps` tables from migration 0016; 0025 adds server-side guards and is not applied live yet.
 
-The voice lounge is mock-only. `VoiceRoomService` is the seam for a later hosted room: join, leave, mute, participants, speaking levels, and a connection state of idle, connecting, connected, reconnecting, or failed. `InMemoryVoiceRoomService` is the fake. The live squad room is separate and uses Stream; see [Voice](#voice).
+The voice lounge is mock-only. `VoiceRoomService` is the seam for a later hosted room: join, leave, mute, participants, speaking levels, and a connection state of idle, connecting, connected, reconnecting, or failed. `InMemoryVoiceRoomService` is the fake. The live group room is separate and uses LiveKit; see [Voice](#voice).
 
 The prototype starts in the inbox. The States menu shows loading, empty, and error. Tap a thread for bubbles, tapbacks, swipe-to-reply, the party card, voice, and handoff.
 
@@ -138,7 +138,7 @@ Not in round 1 (see the PR): universal links, cleanup of the now-unused spot and
 
 ## Live backend
 
-Mock data is the default. `-backend live` uses the existing Supabase project for email sign-in, your profile, your group, and the group chat. Voice uses Stream (see [Voice](#voice)) and shows "Voice isn't set up yet" until `sq8-voice-token` is deployed. Spots and presence use the live project when those migrations are applied. Push registration and tap routing are in the app; delivery still needs the human gates in `supabase/functions/sq8-notify-message/README.md` (`20261110_0012_device_tokens.sql` was applied live on Nov 18, 2026; the APNs `.p8` and the Push capability on the App ID are still needed). `SquadSync.entitlements` (`aps-environment` = development) is set as `CODE_SIGN_ENTITLEMENTS` for Debug and Release. Unsigned simulator builds ignore it; a signed device build signs it in (check with `codesign -d --entitlements :- <path to SquadSync.app>`).
+Mock data is the default. `-backend live` uses the existing Supabase project for email sign-in, your profile, your group, and the group chat. Voice uses LiveKit (see [Voice](#voice)) and shows "Voice isn't set up yet" until `sq8-voice-token` is deployed. Spots and presence use the live project when those migrations are applied. Push registration and tap routing are in the app; delivery still needs the human gates in `supabase/functions/sq8-notify-message/README.md` (`20261110_0012_device_tokens.sql` was applied live on Nov 18, 2026; the APNs `.p8` and the Push capability on the App ID are still needed). `SquadSync.entitlements` (`aps-environment` = development) is set as `CODE_SIGN_ENTITLEMENTS` for Debug and Release. Unsigned simulator builds ignore it; a signed device build signs it in (check with `codesign -d --entitlements :- <path to SquadSync.app>`).
 
 Before building, create the local config. The anon key is not in git.
 
@@ -160,18 +160,18 @@ Leave the flag off for the mock prototype and for the existing UI tests. Use `-b
 
 ## Voice
 
-With `-backend live`, the voice pill opens `SquadVoiceSheet`, an audio-only room for the squad. It has join, leave, mute, and a list of who is in the room. The mock backend keeps the in-memory pill.
+With `-backend live`, the voice pill opens `SquadVoiceSheet`, an audio-only room for the group. It has join, leave, mute, and a list of who is in the room. The mock backend keeps the in-memory pill.
 
 How it works:
 
-- `SupabaseSquadVoiceTokens` (`Backend/SquadVoice.swift`) POSTs `{"squad_id": ...}` to `functions/v1/sq8-voice-token` with your session. On a 401 it refreshes the session once and tries again. A 404 (function not deployed), a 503, or `voice_not_configured` means "Voice isn't set up yet". A 403 means you aren't in the squad.
-- `StreamVoiceEngine` (`Backend/StreamVoiceEngine.swift`) is the live engine. It uses the Stream Video Swift SDK, pinned to exactly **1.57.0** (SPM, product `StreamVideo` on the app target; `Package.resolved` is committed under `SquadSync.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/`). It joins call type `default`, id `sq8-<squad uuid>`, with `videoOn: false`. It mutes with `call.microphone`, lists people from `call.state.participants`, and asks the function again when Stream says the token expired. A dropped connection shows as a failure, never as still connected.
-- `LiveSessionModel.makeVoiceEngine` picks `StreamVoiceEngine` wherever `StreamVideo` can be imported. Elsewhere (the Linux harness) it picks `UnlinkedSquadVoiceEngine`, which never connects. Unit tests use fakes.
+- `SupabaseSquadVoiceTokens` (`Backend/SquadVoice.swift`) POSTs `{"squad_id": ...}` to `functions/v1/sq8-voice-token` with your session. On a 401 it refreshes the session once and tries again. A 404 (function not deployed), a 503, or `voice_not_configured` means "Voice isn't set up yet". A 403 means you aren't in the group. A 200 grant is `{url, token, room, identity, expires_at}`.
+- `LiveKitVoiceEngine` (`Backend/LiveKitVoiceEngine.swift`) is the live engine. It uses the LiveKit Swift SDK, from **2.21.0** up to the next major (SPM, product `LiveKit` on the app target; `Package.resolved` is committed under `SquadSync.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/`). It connects with `Room.connect(url:token:)`, publishes only the microphone, lists people from the room's participants, and never turns the camera or screen share on. A dropped connection shows as a failure, never as still connected.
+- `LiveSessionModel.makeVoiceEngine` picks `LiveKitVoiceEngine` wherever `LiveKit` can be imported. Elsewhere (the Linux harness) it picks `UnlinkedSquadVoiceEngine`, which never connects. Unit tests use fakes.
 - `SquadVoiceSession` holds the state for the sheet and the pill: idle, joining, connected, not set up, or failed. Leaving during a slow join wins, and mute only changes once the engine accepts it.
 
 Still needed before anyone can talk:
 
-1. **Deploy `sq8-voice-token`.** It is not deployed and needs Spencer's yes. See `supabase/functions/sq8-voice-token/README.md`. Until then every join ends at "Voice isn't set up yet".
+1. **Deploy `sq8-voice-token`.** It is not deployed and needs Spencer's yes. See `supabase/functions/sq8-voice-token/README.md`. Function secrets are `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET`. Until then every join ends at "Voice isn't set up yet".
 2. **Build and test on the Mac.** Resolve packages, then build, run the unit tests, and try two devices. Nothing here has been built with the SDK or tested on a device yet.
 
 The mic prompt comes from the build setting `INFOPLIST_KEY_NSMicrophoneUsageDescription` (Debug and Release): "SquadSync uses the microphone only while you're in your squad's voice room."

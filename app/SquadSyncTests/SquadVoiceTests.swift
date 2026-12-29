@@ -1,7 +1,7 @@
 import XCTest
 @testable import SquadSync
 
-// Squad voice (Stream): the token function's answers, the room's states, and
+// Squad voice (LiveKit): the token function's answers, the room's states, and
 // that nothing ever shows a connection that didn't happen. Foundation only
 // (no @MainActor), so the Linux harness runs these too.
 
@@ -76,13 +76,14 @@ final class SquadVoiceTests: XCTestCase {
     private let squad = UUID(uuidString: "11111111-2222-4333-8444-555555555555")!
     private let config = BackendConfig(urlText: "https://example.supabase.co", anonKey: "anon-test")
     private let grantJSON = """
-    {"ok":true,"api_key":"testkey","token":"a.b.c","user_id":"u1","call_type":"default",\
-    "call_id":"sq8-11111111-2222-4333-8444-555555555555","expires_at":"2026-11-19T21:30:00Z"}
+    {"ok":true,"url":"wss://example.livekit.cloud","token":"a.b.c","room":"sq8-11111111-2222-4333-8444-555555555555",\
+    "identity":"u1","expires_at":"2026-11-19T21:30:00Z"}
     """
 
     private var grant: SquadVoiceGrant {
-        SquadVoiceGrant(apiKey: "testkey", token: "a.b.c", userId: "u1", callType: "default",
-                        callId: "sq8-\(squad.uuidString.lowercased())", expiresAt: Date(timeIntervalSince1970: 1_800_000_000))
+        SquadVoiceGrant(url: "wss://example.livekit.cloud", token: "a.b.c",
+                        room: "sq8-\(squad.uuidString.lowercased())", identity: "u1",
+                        expiresAt: Date(timeIntervalSince1970: 1_800_000_000))
     }
 
     private let you = SquadVoiceMember(id: "u1", name: "Spencer", muted: false, speaking: false, isYou: true)
@@ -92,9 +93,10 @@ final class SquadVoiceTests: XCTestCase {
     func testAMemberGetsTheGrant() throws {
         let outcome = SquadVoiceFunction.outcome(status: 200, body: Data(grantJSON.utf8))
         let grant = try outcome.get()
-        XCTAssertEqual(grant.apiKey, "testkey")
-        XCTAssertEqual(grant.callType, "default")
-        XCTAssertEqual(grant.callId, "sq8-11111111-2222-4333-8444-555555555555")
+        XCTAssertEqual(grant.url, "wss://example.livekit.cloud")
+        XCTAssertEqual(grant.token, "a.b.c")
+        XCTAssertEqual(grant.room, "sq8-11111111-2222-4333-8444-555555555555")
+        XCTAssertEqual(grant.identity, "u1")
         XCTAssertEqual(grant.expiresAt, ISO8601DateFormatter().date(from: "2026-11-19T21:30:00Z"))
     }
 
@@ -120,6 +122,12 @@ final class SquadVoiceTests: XCTestCase {
         guard case .failure(.failed) = empty else { return XCTFail("a 200 without a token must not connect") }
         let blankToken = SquadVoiceFunction.outcome(status: 200, body: Data(grantJSON.replacingOccurrences(of: "a.b.c", with: "").utf8))
         guard case .failure(.failed) = blankToken else { return XCTFail("an empty token must not connect") }
+        let blankURL = SquadVoiceFunction.outcome(status: 200, body: Data(grantJSON.replacingOccurrences(of: "wss://example.livekit.cloud", with: "").utf8))
+        guard case .failure(.failed) = blankURL else { return XCTFail("an empty url must not connect") }
+        let blankRoom = SquadVoiceFunction.outcome(status: 200, body: Data(grantJSON.replacingOccurrences(of: "sq8-11111111-2222-4333-8444-555555555555", with: "").utf8))
+        guard case .failure(.failed) = blankRoom else { return XCTFail("an empty room must not connect") }
+        let blankIdentity = SquadVoiceFunction.outcome(status: 200, body: Data(grantJSON.replacingOccurrences(of: "\"identity\":\"u1\"", with: "\"identity\":\"\"").utf8))
+        guard case .failure(.failed) = blankIdentity else { return XCTFail("an empty identity must not connect") }
     }
 
     func testTheRequestNamesTheSquadInLowercase() throws {
@@ -140,7 +148,9 @@ final class SquadVoiceTests: XCTestCase {
         let transport = SquadVoiceScriptTransport([(200, grantJSON)])
         let client = SupabaseSquadVoiceTokens(config: config, currentToken: { "user-jwt" }, transport: transport)
         let got = try await client.grant(squadId: squad)
-        XCTAssertEqual(got.callId, "sq8-11111111-2222-4333-8444-555555555555")
+        XCTAssertEqual(got.room, "sq8-11111111-2222-4333-8444-555555555555")
+        XCTAssertEqual(got.url, "wss://example.livekit.cloud")
+        XCTAssertEqual(got.identity, "u1")
         let request = try XCTUnwrap(transport.requests.first)
         XCTAssertEqual(request.httpMethod, "POST")
         XCTAssertEqual(request.url?.absoluteString, "https://example.supabase.co/functions/v1/sq8-voice-token")
@@ -272,12 +282,12 @@ final class SquadVoiceTests: XCTestCase {
 
     func testAFailedConnectIsAFailureWithRetry() async {
         let engine = FakeSquadVoiceEngine()
-        engine.connectError = SquadVoiceProblem.failed("Stream said no.")
+        engine.connectError = SquadVoiceProblem.failed("LiveKit said no.")
         let session = SquadVoiceSession(tokens: FakeSquadVoiceTokens(.success(grant)), engine: engine)
         await session.join(squadId: squad, name: "Spencer")
         let state = session.state
-        XCTAssertEqual(state.phase, .failed(.failed("Stream said no.")))
-        XCTAssertEqual(state.statusLine, "Stream said no.")
+        XCTAssertEqual(state.phase, .failed(.failed("LiveKit said no.")))
+        XCTAssertEqual(state.statusLine, "LiveKit said no.")
         XCTAssertEqual(state.joinTitle, "Try again")
         XCTAssertFalse(state.joined)
     }
@@ -371,11 +381,12 @@ final class SquadVoiceTests: XCTestCase {
         XCTAssertEqual(members.map(\.id), ["a", "b"])
     }
 
-    func testTheCallIdLeadsBackToTheSquad() {
+    func testTheRoomNameLeadsBackToTheGroup() {
         let squad = UUID(uuidString: "2B6F0C1E-8C3A-4C1D-9E7B-5A4D3C2B1A00")!
-        XCTAssertEqual(SquadVoiceRoster.squadId(fromCallId: "sq8-2b6f0c1e-8c3a-4c1d-9e7b-5a4d3c2b1a00"), squad)
-        XCTAssertNil(SquadVoiceRoster.squadId(fromCallId: "2b6f0c1e-8c3a-4c1d-9e7b-5a4d3c2b1a00"))
-        XCTAssertNil(SquadVoiceRoster.squadId(fromCallId: "sq8-not-a-uuid"))
+        XCTAssertEqual(SquadVoiceRoster.room(for: squad), "sq8-2b6f0c1e-8c3a-4c1d-9e7b-5a4d3c2b1a00")
+        XCTAssertEqual(SquadVoiceRoster.squadId(fromRoom: "sq8-2b6f0c1e-8c3a-4c1d-9e7b-5a4d3c2b1a00"), squad)
+        XCTAssertNil(SquadVoiceRoster.squadId(fromRoom: "2b6f0c1e-8c3a-4c1d-9e7b-5a4d3c2b1a00"))
+        XCTAssertNil(SquadVoiceRoster.squadId(fromRoom: "sq8-not-a-uuid"))
     }
 
     func testJoinFailuresSayWhatHappened() {
@@ -421,7 +432,7 @@ final class SquadVoiceTests: XCTestCase {
     func testAFailedJoinNeverTouchesTheAudioSession() async {
         let audio = RecordingVoiceAudioRouting()
         let engine = FakeSquadVoiceEngine()
-        engine.connectError = SquadVoiceProblem.failed("Stream said no.")
+        engine.connectError = SquadVoiceProblem.failed("LiveKit said no.")
         let session = SquadVoiceSession(tokens: FakeSquadVoiceTokens(.success(grant)), engine: engine, audio: audio)
         await session.join(squadId: squad, name: "Spencer")
         XCTAssertTrue(audio.activations.isEmpty)
@@ -469,7 +480,7 @@ final class RecordingVoiceAudioRouting: VoiceAudioRouting {
 }
 
 /// The live model: the pill opens the sheet without joining, and the app build
-/// picks the Stream engine. (@MainActor, so Mac only.)
+/// picks the LiveKit engine. (@MainActor, so Mac only.)
 @MainActor
 final class SquadVoiceModelTests: XCTestCase {
     func testLiveVoiceStartsHonestAndThePillOpensTheSheet() async {
@@ -487,9 +498,9 @@ final class SquadVoiceModelTests: XCTestCase {
         XCTAssertFalse(joined, "Opening the sheet joins nothing")
     }
 
-    func testTheAppBuildUsesTheLinkedStreamEngine() {
+    func testTheAppBuildUsesTheLinkedLiveKitEngine() {
         let engine = LiveSessionModel.defaultVoiceEngine(FakeSquadVoiceTokens(.failure(.notSetUp)))
-        XCTAssertTrue(engine.isLinked, "The app target links StreamVideo, so live voice uses StreamVoiceEngine")
+        XCTAssertTrue(engine.isLinked, "The app target links LiveKit, so live voice uses LiveKitVoiceEngine")
     }
 
     func testTheMockBackendNeverBuildsAVoiceEngine() async {
@@ -501,8 +512,8 @@ final class SquadVoiceModelTests: XCTestCase {
             return LiveSessionModel.defaultVoiceEngine(tokens)
         }
         let built = LiveSessionModel.voiceEnginesBuilt
-        #if canImport(StreamVideo)
-        let streamMade = StreamVoiceEngine.made
+        #if canImport(LiveKit)
+        let liveKitMade = LiveKitVoiceEngine.made
         #endif
         let model = LiveSessionModel(
             config: BackendConfig(urlText: "https://example.supabase.co", anonKey: "anon-test"),
@@ -518,8 +529,8 @@ final class SquadVoiceModelTests: XCTestCase {
         XCTAssertEqual(factoryCalls, 0, "The mock backend asked for a voice engine")
         XCTAssertEqual(LiveSessionModel.voiceEnginesBuilt, built)
         XCTAssertNil(model.voicePill.live)
-        #if canImport(StreamVideo)
-        XCTAssertEqual(StreamVoiceEngine.made, streamMade, "The mock backend built a Stream engine")
+        #if canImport(LiveKit)
+        XCTAssertEqual(LiveKitVoiceEngine.made, liveKitMade, "The mock backend built a LiveKit engine")
         #endif
     }
 

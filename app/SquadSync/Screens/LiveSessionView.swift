@@ -238,26 +238,26 @@ final class LiveSessionModel {
     var voicePill = VoicePillState()
     /// Live only: the squad voice sheet (join, leave, mute, who's in).
     var voiceSheetOpen = false
-    /// Live only: the squad's Stream voice room. Created on first use.
+    /// Live only: the group's LiveKit voice room. Created on first use.
     @ObservationIgnored private var squadVoice: SquadVoiceSession?
     /// Speaker / earpiece for mock and live. Tests and Linux use the no-op.
     @ObservationIgnored private let voiceAudio: VoiceAudioRouting = LiveSessionModel.defaultVoiceAudio()
     /// Mock occupant ids currently in the in-memory room.
     @ObservationIgnored private var mockVoiceIds: [String] = []
-    /// Which backend this model runs. Voice only ever reaches Stream on `.live`.
+    /// Which backend this model runs. Voice only ever reaches LiveKit on `.live`.
     private let backendMode: BackendMode
-    /// The engine every live voice room gets: Stream's SDK where it's linked (the
+    /// The engine every live voice room gets: LiveKit's SDK where it's linked (the
     /// app), otherwise `UnlinkedSquadVoiceEngine` ("Voice isn't set up yet").
     /// Tests swap it for a fake. It gets the token source so it can refresh.
     /// Called only from `liveVoiceRoom()`: on the live backend, on the first
-    /// join. The mock backend never calls it, so it never builds a Stream engine.
+    /// join. The mock backend never calls it, so it never builds a LiveKit engine.
     static var makeVoiceEngine: (SquadVoiceTokenFetching) -> SquadVoiceEngine = defaultVoiceEngine
     /// How many voice engines models have built (tests prove the mock builds none).
     private(set) static var voiceEnginesBuilt = 0
 
     static func defaultVoiceEngine(_ tokens: SquadVoiceTokenFetching) -> SquadVoiceEngine {
-        #if canImport(StreamVideo)
-        return StreamVoiceEngine(tokens: tokens)
+        #if canImport(LiveKit)
+        return LiveKitVoiceEngine()
         #else
         return UnlinkedSquadVoiceEngine()
         #endif
@@ -2871,8 +2871,8 @@ final class LiveSessionModel {
         return names.joined(separator: ", ")
     }
 
-    /// The squad's room, built on the first live join. Nil on the mock backend:
-    /// nothing there may construct the Stream engine.
+    /// The group's room, built on the first live join. Nil on the mock backend:
+    /// nothing there may construct the LiveKit engine.
     private func liveVoiceRoom() -> SquadVoiceSession? {
         guard backendMode == .live else { return nil }
         if let squadVoice { return squadVoice }

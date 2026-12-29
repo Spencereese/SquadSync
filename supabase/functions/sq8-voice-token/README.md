@@ -1,6 +1,6 @@
 # sq8-voice-token (NOT DEPLOYED)
 
-Mints a short-lived Stream Video **call token** for the caller's squad voice room.
+Mints a short-lived LiveKit **access token** for the caller's group voice room.
 Deploying it needs Spencer's yes; nothing in this PR deploys it.
 
 ## Request
@@ -12,13 +12,13 @@ Deploying it needs Spencer's yes; nothing in this PR deploys it.
 
 | Status | Body | When |
 |---|---|---|
-| 200 | `{ok:true, api_key, token, user_id, call_type:"default", call_id:"sq8-<squad uuid>", expires_at}` | caller is in the squad |
+| 200 | `{ok:true, url, token, room:"sq8-<squad uuid>", identity, expires_at}` | caller is in the group |
 | 400 | `{ok:false, reason:"bad_squad_id"}` | `squad_id` missing or not a uuid |
 | 401 | `{ok:false, reason:"signed_out"}` | no bearer, or Supabase Auth rejects it |
 | 403 | `{ok:false, reason:"not_a_member"}` | no `sq8_squad_members` row for (squad, caller) |
 | 405 | `{ok:false, reason:"method_not_allowed"}` | not POST |
 | 502 | `{ok:false, reason:"membership_unreadable"}` | the membership read failed |
-| 503 | `{ok:false, reason:"voice_not_configured"}` | `STREAM_API_KEY` or `STREAM_API_SECRET` unset |
+| 503 | `{ok:false, reason:"voice_not_configured"}` | `LIVEKIT_URL`, `LIVEKIT_API_KEY` or `LIVEKIT_API_SECRET` unset |
 
 The app treats 404 (function not deployed) and 503 the same: "Voice isn't set up yet".
 
@@ -29,15 +29,20 @@ The app treats 404 (function not deployed) and 503 the same: "Voice isn't set up
 3. `GET /rest/v1/sq8_squad_members?squad_id=eq.X&user_id=eq.<caller>` **with the caller's
    own token**, so row level security (`sq8_members_select`, `sq8.is_member`) decides.
    No service role key is used.
-4. HS256 JWT signed with `STREAM_API_SECRET`: `{user_id, call_cids:["default:sq8-<squad>"],
-   iat: now-30s, exp: now+60min}`. `call_cids` limits the token to that one call.
+4. Optional `GET /rest/v1/sq8_profiles?id=eq.<caller>&select=display_name` with the
+   caller's token. A failed or blank name is omitted; join still succeeds.
+5. HS256 JWT signed with `LIVEKIT_API_SECRET`:
+   `{iss: LIVEKIT_API_KEY, sub: <lowercase user uuid>, name?, nbf: now-30s, iat: now-30s,
+   exp: now+60min, video: {roomJoin:true, room:"sq8-<squad>", canPublish:true,
+   canSubscribe:true, canPublishData:false, canPublishSources:["microphone"]}}`.
+   The grant is audio-only: microphone publish, subscribe, no data, no camera.
 
-The secret is never returned or logged. `api_key` is Stream's public app key.
+The secret is never returned or logged. `url` is the LiveKit server (`wss://…`).
 
 ## Secrets
 
-`STREAM_API_KEY`, `STREAM_API_SECRET` (Supabase function secrets). `SUPABASE_URL` and
-`SUPABASE_ANON_KEY` are provided by the platform.
+`LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` (Supabase function secrets).
+`SUPABASE_URL` and `SUPABASE_ANON_KEY` are provided by the platform.
 
 ## Deploy (only after Spencer's yes)
 
